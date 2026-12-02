@@ -1,0 +1,9 @@
+.git
+.env
+*.db
+*.db-wal
+*.db-shm
+assets/uploads/
+tests/
+DEPLOY_CLOUD.md
+node_modules/

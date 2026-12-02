@@ -1,0 +1,96 @@
+# TurfGrid Step-by-Step Free Online Deployment Guide ($0 / Month)
+
+TurfGrid runs from **one unified Node 24 server** (`server/server.js`) with **zero external `npm` dependencies** — serving the responsive PWA frontend, REST API (`/api/v1/*`), SQLite ACID booking lock engine, uploaded arena media, and live SSE real-time updates on a single HTTPS URL.
+
+---
+
+## Step 1 — Create a Free GitHub Repository & Push Your Code
+
+Your local folder is initialized on branch `main`, with `.gitignore` and `.dockerignore` already excluding local `.db*` files and `.env`.
+
+1. Sign in to [GitHub](https://github.com) and click **+ → New repository**.
+2. Name it `turfgrid-arena-system` (Public or Private — both work free with Render).
+3. Leave **"Add a README file"**, **".gitignore"**, and **"License"** unchecked so the repo stays empty. Click **Create repository**.
+4. Open PowerShell inside `d:\Final Year Project\TURF MANAGEMENT SYSTEM` and run (replace `<YOUR-USERNAME>`):
+
+```powershell
+git remote add origin https://github.com/<YOUR-USERNAME>/turfgrid-arena-system.git
+git push -u origin main
+```
+
+---
+
+## Step 2 — Set Up $0 Persistent Cloud Backup (Recommended)
+
+Render's Free Web Service wipes its local container disk when the app sleeps or redeploys. Setting up a $0 Supabase Storage bucket keeps all **bookings, registered users, promos, support tickets, and uploaded arena photos** preserved automatically across restarts.
+
+1. Go to [Supabase](https://supabase.com) and create a **Free account** (no credit card required).
+2. Click **New Project**, choose any strong database password and the closest region (e.g., `Mumbai ap-south-1`), and wait ~1–2 minutes for provisioning.
+3. Open **Project Settings → API** (sidebar gear icon) and copy:
+   - **Project URL** → this is your `SUPABASE_URL` (e.g., `https://abcdefgh.supabase.co`)
+   - **`service_role` secret key** → this is your `SUPABASE_SERVICE_ROLE_KEY`
+
+> Note: You do **not** need to manually create any Storage bucket — TurfGrid automatically creates the private `turfgrid-db` bucket on first write and restores `turfgrid.db` on container startup.
+
+*(Skip Step 2 only if this is a short-lived classroom demo where database reset on container sleep is acceptable.)*
+
+---
+
+## Step 3 — Deploy for Free on Render (No Credit Card Required)
+
+1. Go to [Render](https://render.com) and click **Get Started → Continue with GitHub** (**Free Plan — $0/month, no credit card needed**).
+2. In the Render Dashboard, click **New + → Blueprint**.
+3. Connect/authorize your `turfgrid-arena-system` repository (Render detects `render.yaml` automatically — Docker Node 24 Alpine, `plan: free`, health check `/api/v1/health`).
+4. Enter your environment variables when prompted by the Blueprint screen:
+   - **`ADMIN_EMAIL`**: e.g., `admin@turfgrid.in` or your own email
+   - **`ADMIN_PASSWORD`**: Enter a strong Website Admin password (at least 8 characters with letters & numbers)
+   - **`SUPABASE_URL`**: Paste from Step 2 *(leave blank only if skipping cloud persistence)*
+   - **`SUPABASE_SERVICE_ROLE_KEY`**: Paste from Step 2 *(leave blank only if skipping cloud persistence)*
+   - **`ALLOWED_ORIGIN`**: Leave `*` for the first deploy (you will lock this to your exact `https://...onrender.com` URL in Step 4)
+   - **`RAZORPAY_KEY_ID`**, **`RAZORPAY_KEY_SECRET`**, **`RAZORPAY_WEBHOOK_SECRET`**: Optional Razorpay Test/Live keys (leave empty to keep clean demo checkout active)
+   - **`RESEND_API_KEY`**: Optional Resend key (3,000 emails/mo free) for password-reset code emails (leave empty if unused)
+5. Click **Apply** and wait ~2–4 minutes for Render to build the Docker image and show **Live** in green.
+6. Click your live URL at the top of the Render service page (e.g., `https://turfgrid-arena-system.onrender.com`).
+
+---
+
+## Step 4 — Post-Deploy Security & Live Verification Checklist
+
+1. **Verify Backend Health & Persistence**:
+   Open `https://<your-app>.onrender.com/api/v1/health` in your browser and confirm:
+   - `"ok": true`
+   - `"cloudBackupEnabled": true` (if Supabase keys were added in Step 2)
+2. **Lock Strict CORS (`ALLOWED_ORIGIN`)**:
+   - In Render → your service → **Environment**, set `ALLOWED_ORIGIN` to your exact site origin without a trailing slash:
+     `https://<your-app>.onrender.com`
+   - Click **Save, rebuild, and deploy**.
+3. **Verify Static File Protection**:
+   - Open `https://<your-app>.onrender.com/.env` and `/.gitignore` → confirm both return `403 Forbidden`.
+4. **Verify All 3 Roles Live**:
+   - **Customer**: Browse 7 sports on Explore, hold & confirm a booking, open the QR pass & **GST Invoice**, submit a verified review or support ticket.
+   - **Website Admin**: Sign in using your `ADMIN_EMAIL` and `ADMIN_PASSWORD` from Step 3, open `#/admin` to verify Turf Owners, manage Promos & Commission, and review Support Tickets. Notice **Reset Demo Platform** is hidden automatically in production.
+   - **Turf Owner**: Sign in as an approved Turf Owner, upload a compressed arena photo (persisted in SQLite `uploaded_media`), check Gate Check-In (`Cash`/`UPI`), and verify Net Payout totals.
+
+---
+
+## Step 5 — Keep the Free Server Fast (Eliminate Cold-Start Sleep)
+
+Render Free spins down containers after 15 minutes with zero traffic (causing a ~20–30 second wake delay for the next visitor).
+
+1. Create a free monitor on [UptimeRobot](https://uptimerobot.com) ($0 plan, 50 monitors free).
+2. Add Monitor → **HTTP(s)** → URL: `https://<your-app>.onrender.com/api/v1/health` → Interval: **Every 5 minutes**.
+3. Your TurfGrid site now stays warm and instant 24/7.
+
+---
+
+## Step 6 — Pushing Future Updates
+
+Whenever you update code locally, deploy automatically in 3 commands:
+
+```powershell
+git add .
+git commit -m "Describe your update"
+git push
+```
+
+Render automatically rebuilds and rolls out the updated Docker container while restoring your database cleanly from Supabase Storage.

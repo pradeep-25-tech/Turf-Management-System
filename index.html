@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="description" content="TurfGrid — Floodlit sports arena booking & platform management across 7 sports: Football, Cricket, Badminton, Tennis, Basketball, Volleyball & Kabaddi." />
+  <meta name="theme-color" content="#070b09" />
+  <meta property="og:title" content="TurfGrid — Floodlit Sports Complex &amp; Arena Booking" />
+  <meta property="og:description" content="Book floodlit turfs across 7 sports with instant Razorpay checkout, live slot locking, and QR gate passes." />
+  <meta property="og:type" content="website" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <title>TurfGrid — Luxury Floodlit Sports Complex &amp; Arena Booking</title>
+
+  <!-- Inline Pitch Crest Favicon -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23070b09'/%3E%3Crect x='10' y='14' width='44' height='36' rx='6' fill='none' stroke='%2310b981' stroke-width='4'/%3E%3Cline x1='32' y1='14' x2='32' y2='50' stroke='%2310b981' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='7' fill='none' stroke='%23a3e635' stroke-width='3'/%3E%3C/svg%3E" />
+
+  <!-- Typography: Outfit (Display), Plus Jakarta Sans (Body), JetBrains Mono (Data) -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Outfit:wght@500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <!-- Design System Stylesheets -->
+  <link rel="stylesheet" href="css/tokens.css" />
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/components.css" />
+  <link rel="stylesheet" href="css/views.css" />
+  <link rel="stylesheet" href="css/admin.css" />
+</head>
+<body>
+  <a class="skip-link" href="#app-root">Skip to main content</a>
+
+  <div class="ambient-spotlight" aria-hidden="true"></div>
+
+  <!-- Top Sticky Navigation -->
+  <header id="navbar-root" class="site-header"></header>
+
+  <!-- Primary Single-Page View Container -->
+  <main id="app-root" class="app-main" tabindex="-1"></main>
+
+  <!-- Footer -->
+  <footer id="app-footer" class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="brand-wordmark">Turf<span>Grid</span></span>
+        <p class="footer-tagline">Precision slot scheduling across 7 championship turf &amp; court sports.</p>
+      </div>
+      <div class="footer-meta">
+        <a href="#/matches" class="footer-pill" style="color:var(--accent-emerald);">Open Match Lobby</a>
+        <a href="#/owner" class="footer-pill" style="color:var(--accent-gold);">Turf Owner Portal</a>
+        <a href="#/admin" class="footer-pill">Website Admin</a>
+        <span class="footer-pill" id="footer-connection-pill">Hybrid Cloud Ready</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav id="mobile-nav-root" class="mobile-bottom-nav" aria-label="Mobile Navigation"></nav>
+
+  <!-- Portal Roots for Modals & Toasts -->
+  <div id="modal-root" aria-live="polite"></div>
+  <div id="toast-root" class="toast-stack" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Ordered Application Modules (Works over file:// and HTTP servers alike) -->
+  <script defer src="js/config.js"></script>
+  <script defer src="js/utils/format.js"></script>
+  <script defer src="js/utils/crypto.js"></script>
+  <script defer src="js/utils/icons.js"></script>
+  <script defer src="js/utils/qr.js"></script>
+  <script defer src="js/utils/dom.js"></script>
+  <script defer src="js/data/seed.js"></script>
+  <script defer src="js/services/pricing.js"></script>
+  <script defer src="js/services/storage-adapter.js"></script>
+  <script defer src="js/services/auth.js"></script>
+  <script defer src="js/services/api.js"></script>
+  <script defer src="js/services/realtime.js"></script>
+  <script defer src="js/state/store.js"></script>
+
+  <script defer src="js/components/navbar.js"></script>
+  <script defer src="js/components/turf-card.js"></script>
+  <script defer src="js/components/slot-grid.js"></script>
+  <script defer src="js/components/auth-modal.js"></script>
+  <script defer src="js/components/split-invite-modal.js"></script>
+  <script defer src="js/components/qr-scanner-modal.js"></script>
+  <script defer src="js/components/checkout-modal.js"></script>
+  <script defer src="js/components/charts.js"></script>
+
+  <script defer src="js/views/explore-view.js"></script>
+  <script defer src="js/views/detail-view.js"></script>
+  <script defer src="js/views/bookings-view.js"></script>
+  <script defer src="js/views/matches-view.js"></script>
+  <script defer src="js/views/owner-modals.js"></script>
+  <script defer src="js/views/owner-view.js"></script>
+  <script defer src="js/views/admin-view.js"></script>
+  <script defer src="js/views/profile-view.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>

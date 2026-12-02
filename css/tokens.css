@@ -1,0 +1,117 @@
+/* ==========================================================================
+   TurfGrid Design Tokens — Floodlit Stadium Dark & Daylight Athletic Light
+   ========================================================================== */
+
+:root {
+  /* Font Stacks */
+  --font-display: 'Outfit', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  /* Layout & Motion */
+  --container-max: 1280px;
+  --header-height: 72px;
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --transition-fast: 160ms var(--ease-out);
+  --transition-base: 240ms var(--ease-out);
+
+  /* Z-index layers */
+  --z-header: 40;
+  --z-sticky: 30;
+  --z-tray: 45;
+  --z-modal: 80;
+  --z-toast: 100;
+}
+
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg-canvas: #070b09;
+  --bg-surface: #0e1511;
+  --bg-elevated: #141f19;
+  --bg-hover: #1b2a22;
+  --bg-input: #0a100d;
+  --bg-glass: rgba(11, 17, 14, 0.82);
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-medium: rgba(255, 255, 255, 0.14);
+  --border-strong: rgba(16, 185, 129, 0.45);
+
+  --text-primary: #f2f7f4;
+  --text-secondary: #9bb0a4;
+  --text-muted: #6c8275;
+  --text-on-accent: #04150d;
+
+  --accent-primary: #10b981;
+  --accent-primary-hover: #0ea271;
+  --accent-primary-soft: rgba(16, 185, 129, 0.14);
+  --accent-lime: #a3e635;
+  --accent-lime-soft: rgba(163, 230, 53, 0.14);
+  --accent-amber: #f59e0b;
+  --accent-amber-soft: rgba(245, 158, 11, 0.15);
+  --accent-gold: #e5c158;
+  --accent-gold-soft: rgba(229, 193, 88, 0.15);
+  --border-gold: rgba(229, 193, 88, 0.42);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --accent-danger: #ef4444;
+  --accent-danger-soft: rgba(239, 68, 68, 0.15);
+  --accent-info: #38bdf8;
+  --accent-info-soft: rgba(56, 189, 248, 0.14);
+
+  --spotlight-glow: radial-gradient(68% 45% at 50% 0%, rgba(16, 185, 129, 0.17) 0%, rgba(229, 193, 88, 0.06) 42%, transparent 76%);
+  --pitch-grid-line: rgba(255, 255, 255, 0.03);
+  --shadow-card: 0 14px 36px -14px rgba(0, 0, 0, 0.72);
+  --shadow-modal: 0 28px 64px -16px rgba(0, 0, 0, 0.85);
+  --shadow-glow: 0 0 28px rgba(16, 185, 129, 0.24);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-canvas: #f4f7f5;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eaf0ec;
+  --bg-hover: #dfeae3;
+  --bg-input: #f8fbf9;
+  --bg-glass: rgba(255, 255, 255, 0.88);
+
+  --border-subtle: rgba(11, 22, 16, 0.09);
+  --border-medium: rgba(11, 22, 16, 0.16);
+  --border-strong: rgba(5, 150, 105, 0.45);
+
+  --text-primary: #0b1610;
+  --text-secondary: #3f5347;
+  --text-muted: #657b6e;
+  --text-on-accent: #ffffff;
+
+  --accent-primary: #059669;
+  --accent-primary-hover: #047857;
+  --accent-primary-soft: rgba(5, 150, 105, 0.12);
+  --accent-lime: #65a30d;
+  --accent-lime-soft: rgba(101, 163, 13, 0.14);
+  --accent-amber: #b45309;
+  --accent-amber-soft: rgba(217, 119, 6, 0.13);
+  --accent-gold: #9a6e11;
+  --accent-gold-soft: rgba(154, 110, 17, 0.12);
+  --border-gold: rgba(154, 110, 17, 0.38);
+  --specular-rim: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  --accent-danger: #dc2626;
+  --accent-danger-soft: rgba(220, 38, 38, 0.11);
+  --accent-info: #0284c7;
+  --accent-info-soft: rgba(2, 132, 199, 0.12);
+
+  --spotlight-glow: radial-gradient(68% 45% at 50% 0%, rgba(5, 150, 105, 0.12) 0%, rgba(154, 110, 17, 0.05) 45%, transparent 76%);
+  --pitch-grid-line: rgba(11, 22, 16, 0.035);
+  --shadow-card: 0 12px 30px -12px rgba(11, 22, 16, 0.11);
+  --shadow-modal: 0 28px 60px -16px rgba(11, 22, 16, 0.24);
+  --shadow-glow: 0 10px 24px rgba(5, 150, 105, 0.18);
+}

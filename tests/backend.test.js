@@ -1,0 +1,631 @@
+/**
+ * Integration Tests for TurfGrid Node 24 Cloud SQLite + REST + SSE Backend (3-Role RBAC & 7-Sport Catalog).
+ * Run with: node --test tests/backend.test.js
+ */
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const http = require('node:http');
+
+const format = require('../js/utils/format.js');
+const { createTurfServer } = require('../server/server.js');
+
+async function startTestServer(opts) {
+  const refNow = new Date();
+  const { server, turfDb } = createTurfServer({ dbPath: ':memory:', refDate: refNow, ...(opts || {}) });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  async function apiFetch(method, path, body, token, extraHeaders) {
+    const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const res = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json();
+    return { status: res.status, data, headers: res.headers };
+  }
+
+  function close() {
+    return new Promise((resolve) => {
+      server.close(() => {
+        try {
+          turfDb.db.close();
+        } catch (_err) {
+          // ignore
+        }
+        resolve();
+      });
+    });
+  }
+
+  return { baseUrl, apiFetch, close, turfDb, refNow };
+}
+
+test('Cloud SQLite backend exposes health, 10 public verified arenas across 7 sports, and open matches', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const health = await ctx.apiFetch('GET', '/api/v1/health');
+  assert.equal(health.status, 200);
+  assert.equal(health.data.ok, true);
+  assert.equal(health.data.mode, 'cloud-sqlite');
+
+  const boot = await ctx.apiFetch('GET', '/api/v1/bootstrap');
+  assert.equal(boot.status, 200);
+  // 11 total seeded turfs minus Kabir's pending arena = 10 public visible turfs
+  assert.equal(boot.data.turfs.length, 10);
+  const sports = new Set(boot.data.turfs.map((item) => item.sport));
+  for (const s of ['Football', 'Cricket', 'Badminton', 'Tennis', 'Basketball', 'Volleyball', 'Kabaddi']) {
+    assert.ok(sports.has(s), `Missing public sport ${s}`);
+  }
+  assert.ok(boot.data.activeSlotLocks.length >= 2);
+  assert.deepEqual(boot.data.bookings, []);
+
+  const matches = await ctx.apiFetch('GET', '/api/v1/matches');
+  assert.equal(matches.status, 200);
+  assert.ok(matches.data.matches.length >= 2);
+});
+
+test('JWT Auth + 3-Role RBAC isolates Customer, Turf Owner (own business + verification gate), and Website Admin', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const targetDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 2);
+  const unauthBook = await ctx.apiFetch('POST', '/api/v1/bookings', {
+    turfId: 'turf-apex-football',
+    date: targetDate,
+    hours: [18],
+  });
+  assert.equal(unauthBook.status, 401);
+
+  const customerLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'aarav@turfgrid.in',
+    password: 'Player@123',
+  });
+  assert.equal(customerLogin.status, 200);
+  assert.ok(customerLogin.data.token);
+  assert.equal(customerLogin.data.user.role, 'customer');
+
+  // Customer blocked from Owner & Platform Admin endpoints
+  const rogueOwner = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/slots/block',
+    { turfId: 'turf-apex-football', date: targetDate, hour: 15 },
+    customerLogin.data.token
+  );
+  assert.equal(rogueOwner.status, 403);
+
+  const roguePlatformAdmin = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, customerLogin.data.token);
+  assert.equal(roguePlatformAdmin.status, 403);
+
+  // Open Turf Owner signup application succeeds with verificationStatus='pending' and no invite code
+  const ownerReg = await ctx.apiFetch('POST', '/api/v1/auth/register', {
+    name: 'Nova Owner',
+    email: 'nova.owner@turfgrid.in',
+    phone: '9888877777',
+    password: 'StrongPass1',
+    role: 'owner',
+    businessName: 'Nova Sports Arena',
+    businessCity: 'Bengaluru',
+    licenseNumber: 'KA-TRG-555',
+  });
+  assert.equal(ownerReg.status, 201);
+  assert.equal(ownerReg.data.user.role, 'owner');
+  assert.equal(ownerReg.data.user.verificationStatus, 'pending');
+
+  // Pending owner cannot create arenas until verified
+  const pendingAddTurf = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/turfs',
+    { name: 'Pending Turf', sport: 'Football', baseRate: 1200, primeRate: 1600 },
+    ownerReg.data.token
+  );
+  assert.equal(pendingAddTurf.status, 403);
+
+  // Verified owner Vikram can access own business, cannot mutate Neha's arena, and cannot access Website Admin overview
+  const vikramLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'owner@turfgrid.in',
+    password: 'Owner@123',
+  });
+  assert.equal(vikramLogin.status, 200);
+  assert.equal(vikramLogin.data.user.role, 'owner');
+
+  const vikramCrossOwner = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/slots/block',
+    { turfId: 'turf-aether-badminton', date: targetDate, hour: 15 },
+    vikramLogin.data.token
+  );
+  assert.equal(vikramCrossOwner.status, 403);
+
+  const vikramToAdmin = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, vikramLogin.data.token);
+  assert.equal(vikramToAdmin.status, 403);
+});
+
+test('ACID SQLite composite primary key prevents concurrent double-booking race condition', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const [p1, p2] = await Promise.all([
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' }),
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'meera.vip@turfgrid.in', password: 'Vip@1234' }),
+  ]);
+
+  const targetDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 3);
+  const payload = {
+    turfId: 'turf-hoops-basketball',
+    date: targetDate,
+    hours: [20],
+    paymentMethod: 'UPI',
+    paymentMode: 'full',
+  };
+
+  const [res1, res2] = await Promise.all([
+    ctx.apiFetch('POST', '/api/v1/bookings', payload, p1.data.token),
+    ctx.apiFetch('POST', '/api/v1/bookings', payload, p2.data.token),
+  ]);
+
+  const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [201, 409]);
+});
+
+test('5-minute checkout hold blocks competing customer and releases cleanly on DELETE', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const [p1, p2] = await Promise.all([
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' }),
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'meera.vip@turfgrid.in', password: 'Vip@1234' }),
+  ]);
+
+  const date = format.addDaysIso(format.getTodayIso(ctx.refNow), 4);
+  const holdRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/slots/hold',
+    { turfId: 'turf-titan-football', date, hours: [19] },
+    p1.data.token
+  );
+  assert.equal(holdRes.status, 200);
+  assert.equal(holdRes.data.held, true);
+
+  const p2Slots = await ctx.apiFetch('GET', `/api/v1/turfs/turf-titan-football/slots?date=${date}`, undefined, p2.data.token);
+  assert.equal(p2Slots.data.matrix.find((s) => s.hour === 19).status, 'held');
+
+  const p2Attempt = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    { turfId: 'turf-titan-football', date, hours: [19] },
+    p2.data.token
+  );
+  assert.equal(p2Attempt.status, 409);
+
+  const relRes = await ctx.apiFetch('DELETE', '/api/v1/slots/hold', undefined, p1.data.token);
+  assert.equal(relRes.status, 200);
+
+  const p2Success = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    { turfId: 'turf-titan-football', date, hours: [19] },
+    p2.data.token
+  );
+  assert.equal(p2Success.status, 201);
+});
+
+test('Payment order + Waitlist alerts + Open Matchmaking Join + Owner QR Check-In work end-to-end', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const [p1, p2, owner] = await Promise.all([
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' }),
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'meera.vip@turfgrid.in', password: 'Vip@1234' }),
+    ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'owner@turfgrid.in', password: 'Owner@123' }),
+  ]);
+
+  const date = format.addDaysIso(format.getTodayIso(ctx.refNow), 5);
+  const ord = await ctx.apiFetch(
+    'POST',
+    '/api/v1/payments/create-order',
+    { amountInr: 2000, turfId: 'turf-apex-football', date, hours: [20] },
+    p1.data.token
+  );
+  assert.equal(ord.status, 201);
+  assert.ok(ord.data.orderId.startsWith('order_'));
+
+  const bookRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    {
+      turfId: 'turf-apex-football',
+      date,
+      hours: [20],
+      paymentOrderId: ord.data.orderId,
+      paymentTxnId: 'txn_test_01',
+      openMatch: { totalSpots: 14, spotsFilled: 12, skillLevel: 'Competitive' },
+    },
+    p1.data.token
+  );
+  assert.equal(bookRes.status, 201);
+  const bookingId = bookRes.data.bookings[0].id;
+  const checkInPin = bookRes.data.bookings[0].checkInPin;
+
+  const wlRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/waitlist',
+    { turfId: 'turf-apex-football', date, hour: 20 },
+    p2.data.token
+  );
+  assert.equal(wlRes.status, 201);
+
+  const matchesRes = await ctx.apiFetch('GET', '/api/v1/matches', undefined, p2.data.token);
+  const createdMatch = matchesRes.data.matches.find((m) => m.bookingId === bookingId);
+  assert.ok(createdMatch);
+  assert.equal(createdMatch.spotsFilled, 12);
+
+  const joinRes = await ctx.apiFetch(
+    'POST',
+    `/api/v1/matches/${createdMatch.id}/join`,
+    { spots: 2 },
+    p2.data.token
+  );
+  assert.equal(joinRes.status, 200);
+  assert.equal(joinRes.data.status, 'full');
+  assert.equal(joinRes.data.checkInPin.length, 4);
+
+  const p1Notifs = await ctx.apiFetch('GET', '/api/v1/notifications', undefined, p1.data.token);
+  assert.ok(p1Notifs.data.notifications.some((n) => n.kind === 'match_join'));
+
+  const checkRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/checkin',
+    { bookingId, pin: checkInPin },
+    owner.data.token
+  );
+  assert.equal(checkRes.status, 200);
+  assert.equal(checkRes.data.booking.status, 'completed');
+  assert.equal(checkRes.data.booking.checkedIn, true);
+
+  const date2 = format.addDaysIso(date, 1);
+  const b2 = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    { turfId: 'turf-sovereign-football', date: date2, hours: [18] },
+    p1.data.token
+  );
+  await ctx.apiFetch('POST', '/api/v1/waitlist', { turfId: 'turf-sovereign-football', date: date2, hour: 18 }, p2.data.token);
+  const cancelRes = await ctx.apiFetch(
+    'POST',
+    `/api/v1/bookings/${b2.data.bookings[0].id}/cancel`,
+    {},
+    p1.data.token
+  );
+  assert.equal(cancelRes.status, 200);
+  assert.equal(cancelRes.data.notifiedCount, 1);
+
+  const p2Notifs = await ctx.apiFetch('GET', '/api/v1/notifications', undefined, p2.data.token);
+  assert.ok(p2Notifs.data.notifications.some((n) => n.kind === 'waitlist_open'));
+});
+
+test('Website Admin REST APIs handle owner verification, user suspension, and arena moderation', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const adminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'admin@turfgrid.in',
+    password: 'Admin@123',
+  });
+  assert.equal(adminLogin.status, 200);
+  assert.equal(adminLogin.data.user.role, 'admin');
+
+  const overview = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, adminLogin.data.token);
+  assert.equal(overview.status, 200);
+  assert.equal(overview.data.kpis.pendingOwnersCount, 1);
+  assert.equal(overview.data.kpis.publicArenasCount, 10);
+
+  // Verify pending owner Kabir -> arena becomes public
+  const verifyRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/admin/owners/user-owner-kabir/verify',
+    { status: 'verified', note: 'Kabaddi docs verified' },
+    adminLogin.data.token
+  );
+  assert.equal(verifyRes.status, 200);
+  assert.equal(verifyRes.data.owner.verificationStatus, 'verified');
+
+  const bootAfterVerify = await ctx.apiFetch('GET', '/api/v1/bootstrap');
+  assert.equal(bootAfterVerify.data.turfs.length, 11);
+  assert.ok(bootAfterVerify.data.turfs.some((tItem) => tItem.id === 'turf-metro-kabaddi'));
+
+  // Moderate turf-apex-football -> suspended from public explore & slots return 404
+  const modRes = await ctx.apiFetch(
+    'PATCH',
+    '/api/v1/admin/turfs/turf-apex-football/moderation',
+    { moderationStatus: 'suspended' },
+    adminLogin.data.token
+  );
+  assert.equal(modRes.status, 200);
+  const bootAfterMod = await ctx.apiFetch('GET', '/api/v1/bootstrap');
+  assert.ok(!bootAfterMod.data.turfs.some((tItem) => tItem.id === 'turf-apex-football'));
+
+  const targetDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 2);
+  const suspendedSlots = await ctx.apiFetch('GET', `/api/v1/turfs/turf-apex-football/slots?date=${targetDate}`);
+  assert.equal(suspendedSlots.status, 404);
+
+  // Suspend user Aarav -> login returns 403; reactivate -> login returns 200
+  const suspUser = await ctx.apiFetch(
+    'PATCH',
+    '/api/v1/admin/users/user-player-aarav/status',
+    { accountStatus: 'suspended' },
+    adminLogin.data.token
+  );
+  assert.equal(suspUser.status, 200);
+  const suspendedLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'aarav@turfgrid.in',
+    password: 'Player@123',
+  });
+  assert.equal(suspendedLogin.status, 403);
+
+  await ctx.apiFetch(
+    'PATCH',
+    '/api/v1/admin/users/user-player-aarav/status',
+    { accountStatus: 'active' },
+    adminLogin.data.token
+  );
+  const restoredLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'aarav@turfgrid.in',
+    password: 'Player@123',
+  });
+  assert.equal(restoredLogin.status, 200);
+});
+
+test('SSE /api/v1/events streams initial connected frame cleanly', async (t) => {
+  const ctx = await startTestServer();
+  t.after(() => ctx.close());
+
+  const chunk = await new Promise((resolve, reject) => {
+    const req = http.get(`${ctx.baseUrl}/api/v1/events`, (res) => {
+      assert.equal(res.statusCode, 200);
+      res.once('data', (buf) => {
+        req.destroy();
+        resolve(buf.toString('utf8'));
+      });
+    });
+    req.on('error', (err) => {
+      if (err.code !== 'ECONNRESET') reject(err);
+    });
+  });
+
+  assert.match(chunk, /event: connected/);
+});
+
+test('Phase 1-5 Completion APIs: security headers, rate limiting, webhook, upload, bulk block, archive, verified reviews, promos, tickets & audit logs', async (t) => {
+  const ctx = await startTestServer({ rateLimitMax: 4 });
+  t.after(() => ctx.close());
+
+  // 1. Security headers present & login rate limiting
+  const boot = await ctx.apiFetch('GET', '/api/v1/bootstrap');
+  assert.equal(boot.status, 200);
+  assert.equal(boot.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(boot.headers.get('x-frame-options'), 'DENY');
+  assert.ok(boot.data.promoCodes && boot.data.promoCodes.FIRSTKICK);
+
+  // Trigger 429 on 5th rapid /reset-request
+  for (let i = 0; i < 4; i++) {
+    const okReset = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' });
+    assert.equal(okReset.status, 200);
+  }
+  const limited = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' });
+  assert.equal(limited.status, 429);
+
+  // 2. Customer, Owner & Admin login
+  const aaravLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' });
+  const vikramLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'owner@turfgrid.in', password: 'Owner@123' });
+  const adminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'admin@turfgrid.in', password: 'Admin@123' });
+  assert.equal(aaravLogin.status, 200);
+  assert.equal(vikramLogin.status, 200);
+  assert.equal(adminLogin.status, 200);
+
+  // 3. Admin creates dynamic promo code & updates commission %
+  const promoRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/admin/promos',
+    { code: 'BACKEND20', type: 'percent', value: 20, maxDiscount: 600, minSubtotal: 1000, usageLimit: 5, label: '20% Backend Test' },
+    adminLogin.data.token
+  );
+  assert.equal(promoRes.status, 200);
+  assert.equal(promoRes.data.promo.code, 'BACKEND20');
+
+  const commRes = await ctx.apiFetch('PATCH', '/api/v1/admin/settings', { commissionPct: 12 }, adminLogin.data.token);
+  assert.equal(commRes.status, 200);
+  assert.equal(commRes.data.commissionPct, 12);
+
+  // 4. Customer cannot post unbooked review (403)
+  const unbookedRev = await ctx.apiFetch(
+    'POST',
+    '/api/v1/turfs/turf-aether-badminton/reviews',
+    { rating: 5, comment: 'Never visited' },
+    aaravLogin.data.token
+  );
+  assert.equal(unbookedRev.status, 403);
+
+  // 5. Customer books deposit booking, checks in with UPI gate balance, reviews & opens ticket
+  const targetDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 2);
+  const bookingRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    {
+      turfId: 'turf-apex-football',
+      date: targetDate,
+      hours: [19],
+      paymentMode: 'advance',
+      promoCode: 'BACKEND20',
+      playerName: 'Aarav',
+      playerPhone: '9876543210',
+    },
+    aaravLogin.data.token
+  );
+  assert.equal(bookingRes.status, 201);
+  const booked = bookingRes.data.bookings[0];
+  assert.ok(booked.platformFee > 0);
+
+  const checkinRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/checkin',
+    { bookingId: booked.id, pin: booked.checkInPin, gatePaymentMethod: 'UPI' },
+    vikramLogin.data.token
+  );
+  assert.equal(checkinRes.status, 200);
+  assert.equal(checkinRes.data.booking.gatePaymentMethod, 'UPI');
+  assert.equal(checkinRes.data.booking.balanceAtVenue, 0);
+
+  const revRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/turfs/turf-apex-football/reviews',
+    { rating: 5, comment: 'Top floodlit pitch!' },
+    aaravLogin.data.token
+  );
+  assert.equal(revRes.status, 201);
+
+  const replyRes = await ctx.apiFetch(
+    'POST',
+    `/api/v1/owner/reviews/${revRes.data.review.id}/reply`,
+    { reply: 'Thanks for playing with us!' },
+    vikramLogin.data.token
+  );
+  assert.equal(replyRes.status, 200);
+  assert.equal(replyRes.data.review.ownerReply, 'Thanks for playing with us!');
+
+  const ticketRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/tickets',
+    { bookingId: booked.id, turfId: 'turf-apex-football', subject: 'Parking lighting dim', message: 'Bay 4 lamp flickering.' },
+    aaravLogin.data.token
+  );
+  assert.equal(ticketRes.status, 201);
+
+  const resolveTicket = await ctx.apiFetch(
+    'PATCH',
+    `/api/v1/admin/tickets/${ticketRes.data.ticket.id}`,
+    { status: 'resolved', adminNote: 'Technician scheduled.' },
+    adminLogin.data.token
+  );
+  assert.equal(resolveTicket.status, 200);
+  assert.equal(resolveTicket.data.ticket.status, 'resolved');
+
+  // 6. Owner bulk block & upload validation
+  const bulkRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/slots/bulk-block',
+    { turfId: 'turf-apex-football', dates: [targetDate], hours: [8, 9], action: 'block', note: 'Turf brushing' },
+    vikramLogin.data.token
+  );
+  assert.equal(bulkRes.status, 200);
+  assert.equal(bulkRes.data.updatedCount, 2);
+
+  // 7. Admin overview includes payouts, promos, auditLogs & tickets
+  const overview = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, adminLogin.data.token);
+  assert.equal(overview.status, 200);
+  assert.ok(Array.isArray(overview.data.payouts) && overview.data.payouts.length > 0);
+  assert.ok(Array.isArray(overview.data.auditLogs) && overview.data.auditLogs.length > 0);
+  assert.ok(Array.isArray(overview.data.tickets) && overview.data.tickets.some((tItem) => tItem.id === ticketRes.data.ticket.id));
+});
+
+test('Production Hardening: static allowlist blocks sensitive files, HEAD /health works, media persists in SQLite, proxy rate limit & reschedule pricing sync', async (t) => {
+  const ctx = await startTestServer({ rateLimitMax: 2, allowAdminReset: false });
+  t.after(() => ctx.close());
+
+  // 1. Static allowlist blocks internal repo files, allows web shell
+  for (const blockedPath of ['/.env', '/server/server.js', '/tests/backend.test.js', '/render.yaml', '/supabase/schema.sql', '/package.json']) {
+    const blocked = await fetch(`${ctx.baseUrl}${blockedPath}`);
+    assert.equal(blocked.status, 403, `Expected 403 for ${blockedPath}`);
+  }
+  const indexRes = await fetch(`${ctx.baseUrl}/`);
+  assert.equal(indexRes.status, 200);
+  const headHealth = await fetch(`${ctx.baseUrl}/api/v1/health`, { method: 'HEAD' });
+  assert.equal(headHealth.status, 200);
+
+  // 2. X-Forwarded-For separates rate-limit buckets per client IP behind proxy
+  const ip1A = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' }, null, { 'x-forwarded-for': '203.0.113.10' });
+  const ip1B = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' }, null, { 'x-forwarded-for': '203.0.113.10' });
+  const ip1Blocked = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' }, null, { 'x-forwarded-for': '203.0.113.10' });
+  const ip2Allowed = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'aarav@turfgrid.in' }, null, { 'x-forwarded-for': '203.0.113.25' });
+  assert.equal(ip1A.status, 200);
+  assert.equal(ip1B.status, 200);
+  assert.equal(ip1Blocked.status, 429);
+  assert.equal(ip2Allowed.status, 200);
+
+  // 3. Production reset endpoint disabled (allowAdminReset: false -> 403)
+  const adminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'admin@turfgrid.in', password: 'Admin@123' }, null, { 'x-forwarded-for': '198.51.100.1' });
+  assert.equal(adminLogin.status, 200);
+  const ov = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, adminLogin.data.token);
+  assert.equal(ov.data.allowDemoReset, false);
+  const blockedReset = await ctx.apiFetch('POST', '/api/v1/admin/reset', {}, adminLogin.data.token);
+  assert.equal(blockedReset.status, 403);
+
+  // 4. Media upload persists in SQLite uploaded_media and serves binary over /api/v1/media/:id
+  const ownerLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'owner@turfgrid.in', password: 'Owner@123' }, null, { 'x-forwarded-for': '198.51.100.2' });
+  assert.equal(ownerLogin.status, 200);
+  const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+  const upRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/uploads',
+    { filename: 'pitch.png', dataUrl: `data:image/png;base64,${tinyPngB64}` },
+    ownerLogin.data.token
+  );
+  assert.equal(upRes.status, 201);
+  assert.match(upRes.data.url, /^\/api\/v1\/media\/arena-/);
+
+  const imgFetch = await fetch(`${ctx.baseUrl}${upRes.data.url}`);
+  assert.equal(imgFetch.status, 200);
+  assert.equal(imgFetch.headers.get('content-type'), 'image/png');
+  const buf = Buffer.from(await imgFetch.arrayBuffer());
+  assert.ok(buf.length > 20);
+
+  // 5. Reschedule keeps live DB promo discount and special date priceOverrides in sync
+  const nextDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 3);
+  await ctx.apiFetch(
+    'POST',
+    '/api/v1/admin/promos',
+    { code: 'RESCHED20', type: 'percent', value: 20, maxDiscount: 1000, minSubtotal: 500, label: '20% Resched' },
+    adminLogin.data.token
+  );
+  await ctx.apiFetch(
+    'POST',
+    '/api/v1/owner/turfs',
+    {
+      id: 'turf-apex-football',
+      name: 'Apex Arena 7v7 Turf',
+      sport: 'Football',
+      neighborhood: 'Koramangala',
+      city: 'Bengaluru',
+      baseRate: 1800,
+      primeRate: 2400,
+      priceOverrides: { [nextDate]: { baseRate: 3000, primeRate: 4000 } },
+    },
+    ownerLogin.data.token
+  );
+
+  const aaravLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' }, null, { 'x-forwarded-for': '198.51.100.3' });
+  const initialDate = format.addDaysIso(format.getTodayIso(ctx.refNow), 2);
+  const bRes = await ctx.apiFetch(
+    'POST',
+    '/api/v1/bookings',
+    { turfId: 'turf-apex-football', date: initialDate, hours: [19], promoCode: 'RESCHED20', playerName: 'Aarav', playerPhone: '9876543210' },
+    aaravLogin.data.token
+  );
+  assert.equal(bRes.status, 201);
+  const resch = await ctx.apiFetch(
+    'PATCH',
+    `/api/v1/bookings/${bRes.data.bookings[0].id}/reschedule`,
+    { date: nextDate, hours: [19] },
+    aaravLogin.data.token
+  );
+  assert.equal(resch.status, 200);
+  // 4000 prime override -> 20% off (800) => 3200 + 5% GST (160) => 3360
+  assert.equal(resch.data.booking.discountAmount, 800);
+  assert.equal(resch.data.booking.grandTotal, 3360);
+});
