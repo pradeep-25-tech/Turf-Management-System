@@ -211,7 +211,6 @@
   }) {
     let paymentMode = 'full';
     let paymentMethod = 'UPI';
-    let openMatchEnabled = false;
     let completedBooking = false;
     const activePromos = promoCatalog && Object.keys(promoCatalog).length ? promoCatalog : seed.PROMO_CODES;
     const currentUser = store.getState().currentUser;
@@ -298,28 +297,6 @@
             ${paymentMethod === 'NetBanking' ? 'Instant NetBanking authorization for turf confirmation.' : ''}
           </div>
 
-          <div class="surface-elevated" style="padding:0.75rem 0.85rem;">
-            <label style="display:flex; align-items:center; gap:0.55rem; cursor:pointer; font-size:0.86rem; font-weight:600;">
-              <input type="checkbox" id="checkout-open-match-chk" ${openMatchEnabled ? 'checked' : ''} />
-              <span>Short on players? Open remaining spots to Matchmaking Lobby</span>
-            </label>
-            <div id="checkout-match-fields" style="display:${openMatchEnabled ? 'grid' : 'none'}; grid-template-columns:1fr 1fr; gap:0.65rem; margin-top:0.65rem;">
-              <label class="field">
-                <span class="field-label">Spots Still Needed</span>
-                <input class="input" id="checkout-open-spots" type="number" min="1" max="${Math.max(1, (Number(playerCount) || turf.defaultPlayers || 10) - 1)}" value="2" />
-              </label>
-              <label class="field">
-                <span class="field-label">Match Skill Tier</span>
-                <select class="select" id="checkout-match-skill">
-                  <option value="All Levels">All Levels</option>
-                  <option value="Casual">Casual</option>
-                  <option value="Intermediate" selected>Intermediate</option>
-                  <option value="Competitive">Competitive</option>
-                </select>
-              </label>
-            </div>
-          </div>
-
           <div id="checkout-error" class="badge badge-danger" style="display:none; white-space:normal;"></div>
 
           <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; padding-top:0.4rem; border-top:1px solid var(--border-subtle);">
@@ -368,15 +345,6 @@
       if (savedName) dialog.querySelector('#checkout-name').value = savedName;
       if (savedPhone) dialog.querySelector('#checkout-phone').value = savedPhone;
 
-      const matchChk = dialog.querySelector('#checkout-open-match-chk');
-      const matchFields = dialog.querySelector('#checkout-match-fields');
-      if (matchChk && matchFields) {
-        matchChk.addEventListener('change', () => {
-          openMatchEnabled = matchChk.checked;
-          matchFields.style.display = openMatchEnabled ? 'grid' : 'none';
-        });
-      }
-
       dialog.querySelector('#checkout-form').addEventListener('submit', async (event) => {
         event.preventDefault();
         const errBox = dialog.querySelector('#checkout-error');
@@ -386,17 +354,6 @@
         submitBtn.textContent = 'Verifying Payment & Locking Slots...';
 
         try {
-          const totalRoster = Math.max(2, Number(playerCount) || turf.defaultPlayers || 10);
-          const openSpotsInput = Number(dialog.querySelector('#checkout-open-spots')?.value || 2);
-          const skillVal = dialog.querySelector('#checkout-match-skill')?.value || 'Intermediate';
-          const openMatchPayload = openMatchEnabled
-            ? {
-                totalSpots: totalRoster,
-                spotsFilled: Math.max(1, totalRoster - Math.max(1, Math.min(totalRoster - 1, openSpotsInput))),
-                skillLevel: skillVal,
-              }
-            : undefined;
-
           const activeQuote = pricing.calculateQuote({
             turf,
             dateStr,
@@ -475,7 +432,6 @@
               paymentOrderId: orderRes.orderId,
               paymentTxnId,
               paymentSignature,
-              openMatch: openMatchPayload,
               playerName: dialog.querySelector('#checkout-name').value,
               playerPhone: dialog.querySelector('#checkout-phone').value,
             },

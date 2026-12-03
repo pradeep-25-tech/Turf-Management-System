@@ -31,3 +31,21 @@ services:
         sync: false
       - key: RESEND_FROM_EMAIL
         value: "TurfGrid <no-reply@turfgrid.in>"
+      - key: GMAIL_USER
+        sync: false
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: BREVO_SENDER_EMAIL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: APP_BASE_URL
+        sync: false
+      - key: KEEP_DEMO_PASSWORDS
+        value: "false"
+      - key: ALLOW_DEMO_VIP_TOGGLE
+        value: "false"

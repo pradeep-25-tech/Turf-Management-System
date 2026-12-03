@@ -11,10 +11,13 @@
     const user = state.currentUser;
     if (!user) return;
 
-    const [{ bookings }, catalog] = await Promise.all([
+    const [{ bookings }, catalog, sessions, providers] = await Promise.all([
       api.BookingService.listBookings(user),
       api.TurfService.listTurfs({ date: format.getTodayIso() }),
+      typeof auth.listSessions === 'function' ? auth.listSessions().catch(() => []) : Promise.resolve([]),
+      typeof auth.getProviders === 'function' ? auth.getProviders() : Promise.resolve({ demoVipToggleEnabled: false }),
     ]);
+    const allowVipToggle = Boolean(providers && providers.demoVipToggleEnabled);
     const savedTurfs = (catalog.turfs || []).filter((t) => t.isFavorite);
     const activeBookings = bookings.filter((b) => b.status !== 'cancelled');
     const totalSpent = activeBookings.reduce((sum, b) => sum + b.grandTotal, 0);
@@ -55,6 +58,11 @@
                     <span class="badge ${user.role === 'admin' ? 'badge-gold' : user.role === 'owner' ? 'badge-emerald' : 'badge-neutral'}">
                       ${user.role === 'admin' ? 'Website Admin' : user.role === 'owner' ? `Turf Owner · ${dom.escapeHtml(user.verificationStatus || 'pending')}` : 'Customer Account'}
                     </span>
+                    <span class="badge ${user.emailVerified === false ? 'badge-amber' : 'badge-emerald'}">
+                      ${icons.ui(user.emailVerified === false ? 'lock' : 'check', 11)}
+                      ${user.emailVerified === false ? 'Unverified Email' : 'Verified Email'}
+                    </span>
+                    ${user.authProvider === 'google' ? '<span class="badge badge-neutral">Google Account</span>' : ''}
                     ${user.vipMember ? `<span class="badge badge-gold">${icons.ui('crown', 11)} Black VIP</span>` : ''}
                   </div>
                 </div>
@@ -106,9 +114,17 @@
                     </p>
                   </div>
                 </div>
-                <button type="button" class="btn ${user.vipMember ? 'btn-secondary' : 'btn-gold'}" id="profile-vip-toggle-btn" style="margin-top:1rem; width:100%;">
-                  ${user.vipMember ? 'Pause Black VIP (Demo Toggle)' : 'Activate Black VIP Free (Demo)'}
-                </button>
+                ${allowVipToggle ? `
+                  <button type="button" class="btn ${user.vipMember ? 'btn-secondary' : 'btn-gold'}" id="profile-vip-toggle-btn" style="margin-top:1rem; width:100%;">
+                    ${user.vipMember ? 'Pause Black VIP' : 'Activate Black VIP'}
+                  </button>
+                ` : `
+                  <div style="margin-top:0.85rem; font-size:0.8rem; color:var(--text-secondary);">
+                    ${user.vipMember
+                      ? 'Your TurfGrid Black VIP benefit is active and applies -12% automatically at checkout.'
+                      : 'Eligible via TurfGrid Administration or seasonal player rewards.'}
+                  </div>
+                `}
               </section>
             ` : ''}
           </div>
@@ -150,6 +166,45 @@
                 </label>
                 <button type="submit" class="btn btn-secondary" style="align-self:flex-start;">Update Password</button>
               </form>
+            </section>
+
+            ${user.emailVerified === false ? `
+              <section class="surface-card" style="padding:1.4rem; border-color:var(--border-gold);">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.5rem;">
+                  <h2 style="font-size:1.12rem;">Verify Your Email</h2>
+                  <button type="button" class="btn btn-secondary btn-xs" id="prof-send-otp-btn">Send 6-Digit Code</button>
+                </div>
+                <p id="prof-otp-hint" style="font-size:0.82rem; color:var(--text-secondary); margin-bottom:0.75rem;">
+                  Confirm ownership of ${dom.escapeHtml(user.email)} to receive booking &amp; security emails reliably.
+                </p>
+                <form id="prof-verify-otp-form" style="display:flex; gap:0.55rem; align-items:center; flex-wrap:wrap;">
+                  <input type="text" class="input mono" id="prof-otp-code" placeholder="6-digit code" maxlength="6" pattern="[0-9]{6}" style="max-width:165px;" required />
+                  <button type="submit" class="btn btn-primary btn-sm">Verify Email</button>
+                </form>
+              </section>
+            ` : ''}
+
+            <section class="surface-card" style="padding:1.4rem;">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:0.75rem; flex-wrap:wrap; margin-bottom:0.75rem;">
+                <div>
+                  <h2 style="font-size:1.15rem;">Security &amp; Active Sessions</h2>
+                  <p style="font-size:0.78rem; color:var(--text-secondary);">
+                    ${user.lastLoginAt ? `Last sign-in: ${dom.escapeHtml(user.lastLoginAt.slice(0, 16).replace('T', ' '))} UTC` : 'Session protected with server-revocable HttpOnly authentication.'}
+                  </p>
+                </div>
+                <button type="button" class="btn btn-danger btn-xs" id="profile-logout-all-btn">Sign Out All Devices</button>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:0.45rem;">
+                ${sessions.length ? sessions.map((s) => `
+                  <div class="surface-elevated" style="padding:0.55rem 0.75rem; display:flex; justify-content:space-between; align-items:center; gap:0.6rem; font-size:0.78rem;">
+                    <div style="min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+                      <strong>${s.isCurrent ? 'This Device' : 'Signed-In Device'}</strong> · <span style="color:var(--text-secondary);">${dom.escapeHtml(s.ipAddress || 'Web')}</span>
+                      <div style="color:var(--text-muted); font-size:0.72rem; overflow:hidden; text-overflow:ellipsis;">${dom.escapeHtml(s.userAgent)}</div>
+                    </div>
+                    ${s.isCurrent ? '<span class="badge badge-emerald">Active Now</span>' : `<span class="mono" style="color:var(--text-muted);">${dom.escapeHtml((s.createdAt || '').slice(0, 10))}</span>`}
+                  </div>
+                `).join('') : '<div style="font-size:0.8rem; color:var(--text-secondary);">Active session secured cleanly.</div>'}
+              </div>
             </section>
           </div>
         </div>
@@ -226,6 +281,48 @@
         });
         rootEl.querySelector('#profile-pw-form').reset();
         dom.showToast('Password updated securely.', 'success');
+      } catch (err) {
+        dom.showToast(err.message, 'error');
+      }
+    });
+
+    const sendOtpBtn = rootEl.querySelector('#prof-send-otp-btn');
+    if (sendOtpBtn) {
+      sendOtpBtn.addEventListener('click', async () => {
+        try {
+          const res = await auth.sendEmailVerification();
+          const hint = rootEl.querySelector('#prof-otp-hint');
+          if (hint && res.devPreviewCode) {
+            hint.innerHTML = `Dev preview verification code: <strong class="mono">${dom.escapeHtml(res.devPreviewCode)}</strong>`;
+          }
+          dom.showToast('Verification code sent to your email.', 'success');
+        } catch (err) {
+          dom.showToast(err.message, 'error');
+        }
+      });
+    }
+
+    const verifyOtpForm = rootEl.querySelector('#prof-verify-otp-form');
+    if (verifyOtpForm) {
+      verifyOtpForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        try {
+          const res = await auth.confirmEmailVerification(rootEl.querySelector('#prof-otp-code').value);
+          if (res.user) store.setCurrentUser(res.user);
+          dom.showToast('Email address verified!', 'success');
+          renderProfileView(rootEl, query);
+        } catch (err) {
+          dom.showToast(err.message, 'error');
+        }
+      });
+    }
+
+    rootEl.querySelector('#profile-logout-all-btn')?.addEventListener('click', async () => {
+      try {
+        await auth.logoutAllDevices();
+        store.setCurrentUser(null);
+        dom.showToast('Signed out from all devices.', 'info');
+        window.location.hash = '#/';
       } catch (err) {
         dom.showToast(err.message, 'error');
       }

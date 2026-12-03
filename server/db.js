@@ -42,13 +42,37 @@ class TurfDb {
         salt TEXT NOT NULL,
         password_hash TEXT NOT NULL,
         email_verified INTEGER NOT NULL DEFAULT 1,
+        auth_provider TEXT NOT NULL DEFAULT 'local',
+        google_sub TEXT DEFAULT '',
+        failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until INTEGER NOT NULL DEFAULT 0,
+        last_login_at TEXT DEFAULT '',
         created_at TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS password_resets (
         email TEXT PRIMARY KEY,
         token TEXT NOT NULL,
-        expires_at INTEGER NOT NULL
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS email_verifications (
+        email TEXT PRIMARY KEY,
+        code_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        last_sent_at INTEGER NOT NULL DEFAULT 0
+      );
+
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        user_agent TEXT DEFAULT '',
+        ip_address TEXT DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        revoked_at TEXT DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS turfs (
@@ -325,6 +349,26 @@ class TurfDb {
     if (!userCols.has('email_verified')) {
       this.db.exec('ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1');
     }
+    if (!userCols.has('auth_provider')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN auth_provider TEXT NOT NULL DEFAULT 'local'");
+    }
+    if (!userCols.has('google_sub')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN google_sub TEXT DEFAULT ''");
+    }
+    if (!userCols.has('failed_login_attempts')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userCols.has('locked_until')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN locked_until INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!userCols.has('last_login_at')) {
+      this.db.exec("ALTER TABLE users ADD COLUMN last_login_at TEXT DEFAULT ''");
+    }
+
+    const resetCols = new Set(this.db.prepare("PRAGMA table_info('password_resets')").all().map((c) => c.name));
+    if (!resetCols.has('attempts')) {
+      this.db.exec('ALTER TABLE password_resets ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
+    }
 
     const turfCols = new Set(this.db.prepare("PRAGMA table_info('turfs')").all().map((c) => c.name));
     if (!turfCols.has('owner_id')) {
@@ -501,6 +545,9 @@ function mapUserRow(row, includeSecrets) {
     businessCity: row.business_city || '',
     licenseNumber: row.license_number || '',
     verificationNote: row.verification_note || '',
+    emailVerified: row.email_verified === undefined ? true : Boolean(row.email_verified),
+    authProvider: row.auth_provider || 'local',
+    lastLoginAt: row.last_login_at || '',
     createdAt: row.created_at,
   };
   if (includeSecrets) {

@@ -1,12 +1,11 @@
 /**
  * Squad Split-Pay & WhatsApp Invite Modal Component.
- * Calculates live per-player split, copies formatted invite text, opens WhatsApp Web,
- * and lets captains publish unused spots directly to the Open Matchmaking Lobby.
+ * Calculates live per-player split, copies formatted invite text, and opens WhatsApp Web.
  */
 (function (root) {
   'use strict';
 
-  const { format, dom, icons, store } = root.TurfGrid;
+  const { format, dom, icons } = root.TurfGrid;
 
   function parseBookingHours(booking) {
     const hours = Array.isArray(booking.hours) ? booking.hours : [];
@@ -41,7 +40,7 @@
     ta.remove();
   }
 
-  function openSplitInviteModal({ booking, turf, existingMatch, onPublished }) {
+  function openSplitInviteModal({ booking, turf }) {
     if (!booking) return;
     const defaultCount = Number(booking.playerCount || turf?.defaultPlayers || 10);
     let players = Math.max(2, Math.min(30, defaultCount));
@@ -52,9 +51,7 @@
         typeof window !== 'undefined' && window.location && window.location.protocol.startsWith('http')
           ? `${window.location.origin}${window.location.pathname}`
           : 'https://turfgrid.app/';
-      const matchLink = existingMatch
-        ? `${baseOrigin}#/matches`
-        : `${baseOrigin}#/turf/${booking.turfId}`;
+      const matchLink = `${baseOrigin}#/turf/${booking.turfId}`;
 
       return {
         perPlayer: share,
@@ -106,7 +103,7 @@
         <label class="field-label" for="split-preview-text">Squad Message Preview</label>
         <textarea class="input" id="split-preview-text" rows="4" readonly style="resize:none; font-size:0.8rem; line-height:1.45; margin-bottom:0.85rem;">${dom.escapeHtml(initial.plainText)}</textarea>
 
-        <div class="modal-actions-row" style="margin-bottom:0.75rem;">
+        <div class="modal-actions-row">
           <button type="button" class="btn btn-secondary" id="copy-split-btn">
             ${icons.ui('share', 14)} Copy Invite
           </button>
@@ -114,45 +111,12 @@
             WhatsApp Squad
           </a>
         </div>
-
-        ${
-          !existingMatch && booking.status === 'confirmed'
-            ? `
-          <div class="surface-divider" style="margin:0.85rem 0; border-top:1px solid var(--border-subtle); padding-top:0.85rem;">
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:0.5rem; margin-bottom:0.5rem;">
-              <strong style="font-size:0.84rem;">Short on players?</strong>
-              <span class="badge badge-lime">Open Lobby</span>
-            </div>
-            <div class="two-col-grid" style="margin-bottom:0.65rem;">
-              <div>
-                <label class="field-label" for="lobby-open-spots">Open Spots</label>
-                <input class="input" id="lobby-open-spots" type="number" min="1" max="${Math.max(1, players - 1)}" value="${Math.min(4, Math.max(1, Math.floor(players / 2)))}" />
-              </div>
-              <div>
-                <label class="field-label" for="lobby-skill-select">Skill Level</label>
-                <select class="select" id="lobby-skill-select">
-                  <option value="All Levels">All Levels</option>
-                  <option value="Casual">Casual</option>
-                  <option value="Intermediate" selected>Intermediate</option>
-                  <option value="Competitive">Competitive</option>
-                </select>
-              </div>
-            </div>
-            <button type="button" class="btn btn-secondary btn-block" id="publish-lobby-btn">
-              ${icons.ui('users', 14)} Publish Open Match to Lobby
-            </button>
-          </div>
-        `
-            : existingMatch
-              ? `<div class="badge badge-emerald" style="width:100%; justify-content:center; padding:0.5rem;">Listed on Open Matchmaking Lobby (${existingMatch.spotsFilled}/${existingMatch.totalSpots} spots filled)</div>`
-              : ''
-        }
       </div>
     `;
 
     dom.openModal({
       title: 'Split-Pay & Squad Invite',
-      subtitle: 'Copy your squad pass split or publish remaining seats to the lobby.',
+      subtitle: 'Copy your squad pass split or share the match link on WhatsApp.',
       compact: true,
       contentHtml: html,
       onMount: (dialog) => {
@@ -185,33 +149,6 @@
         dialog.querySelector('#copy-split-btn')?.addEventListener('click', async () => {
           await copyText(previewEl ? previewEl.value : initial.plainText);
           dom.showToast('Squad split invite copied to clipboard.', 'success');
-        });
-
-        dialog.querySelector('#publish-lobby-btn')?.addEventListener('click', async () => {
-          const openSpots = Number(dialog.querySelector('#lobby-open-spots')?.value || 2);
-          const skillLevel = dialog.querySelector('#lobby-skill-select')?.value || 'Intermediate';
-          const { MatchmakingService } = root.TurfGrid.api;
-          if (!MatchmakingService) return;
-          try {
-            const totalSpots = Math.max(2, players);
-            const spotsFilled = Math.max(1, totalSpots - Math.max(1, Math.min(totalSpots - 1, openSpots)));
-            await MatchmakingService.createOpenMatch(
-              {
-                bookingId: booking.id,
-                totalSpots,
-                spotsFilled,
-                skillLevel,
-                notes: `${booking.turfName} pickup squad — bring turf shoes!`,
-              },
-              store.getState().currentUser
-            );
-            dom.showToast('Match published to the Open Matchmaking Lobby!', 'success');
-            store.bumpRevision();
-            dom.closeModal();
-            if (typeof onPublished === 'function') onPublished();
-          } catch (err) {
-            dom.showToast(err.message, 'error');
-          }
         });
       },
     });

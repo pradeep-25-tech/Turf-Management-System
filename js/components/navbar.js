@@ -18,6 +18,8 @@
     const isCustomer = !user || user.role === 'customer' || user.role === 'player';
     const routeName = state.route.name;
     const isDark = state.theme === 'dark';
+    const providers = typeof auth.getProviders === 'function' ? await auth.getProviders() : { demoVipToggleEnabled: false };
+    const allowVipToggle = Boolean(providers && providers.demoVipToggleEnabled);
 
     let upcomingCount = 0;
     let savedCount = 0;
@@ -69,12 +71,6 @@
             ${icons.ui('compass', 15)}
             <span>Explore Arenas</span>
           </a>
-          ${!isAdmin ? `
-            <a href="#/matches" class="nav-tab ${routeName === 'matches' ? 'is-active' : ''}">
-              ${icons.ui('flame', 15)}
-              <span>Open Matches</span>
-            </a>
-          ` : ''}
           ${isCustomer ? `
             <a href="#/bookings" class="nav-tab ${routeName === 'bookings' ? 'is-active' : ''}">
               ${icons.ui('ticket', 15)}
@@ -97,7 +93,7 @@
         </nav>
 
         <div class="nav-actions">
-          ${isCustomer ? `
+          ${isCustomer && allowVipToggle ? `
             <button
               type="button"
               class="vip-pill-btn ${state.vipMember ? 'is-active' : ''}"
@@ -108,11 +104,18 @@
               ${icons.ui('crown', 14)}
               <span>${state.vipMember ? 'Black VIP -12%' : 'Black VIP'}</span>
             </button>
+          ` : isCustomer && state.vipMember ? `
+            <span class="badge badge-gold">${icons.ui('crown', 12)} Black VIP -12%</span>
           ` : ''}
 
-          <button type="button" class="btn btn-secondary btn-sm" id="theme-toggle-btn" aria-label="Switch to ${isDark ? 'light' : 'dark'} theme">
-            ${icons.ui(isDark ? 'sun' : 'moon', 15)}
-            <span>${isDark ? 'Daylight' : 'Floodlit'}</span>
+          <button
+            type="button"
+            class="theme-toggle-btn"
+            id="theme-toggle-btn"
+            aria-label="Switch to ${isDark ? 'light' : 'dark'} theme"
+            title="Switch to ${isDark ? 'Light' : 'Dark'} theme"
+          >
+            ${icons.ui(isDark ? 'sun' : 'moon', 16)}
           </button>
 
           ${user ? `
@@ -204,12 +207,6 @@
         ${icons.ui('compass', 18)}
         <span>Explore</span>
       </a>
-      ${!isAdmin ? `
-        <a href="#/matches" class="mobile-nav-item ${routeName === 'matches' ? 'is-active' : ''}">
-          ${icons.ui('flame', 18)}
-          <span>Matches</span>
-        </a>
-      ` : ''}
       ${isCustomer ? `
         <a href="#/bookings" class="mobile-nav-item ${routeName === 'bookings' ? 'is-active' : ''}">
           ${icons.ui('ticket', 18)}

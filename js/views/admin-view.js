@@ -459,9 +459,16 @@
                         <td>
                           ${isSelf
                             ? '<span style="font-size:0.76rem; color:var(--text-muted);">Current Session</span>'
-                            : `<button type="button" class="btn ${isSuspended ? 'btn-primary' : 'btn-danger'} btn-xs" data-toggle-user-status="${dom.escapeHtml(u.id)}" data-next-status="${isSuspended ? 'active' : 'suspended'}">
-                                ${isSuspended ? 'Reactivate' : 'Suspend'}
-                              </button>`}
+                            : `<div style="display:flex; flex-wrap:wrap; gap:0.35rem;">
+                                ${(u.role === 'customer' || u.role === 'player') ? `
+                                  <button type="button" class="btn btn-secondary btn-xs" data-toggle-user-vip="${dom.escapeHtml(u.id)}" data-next-vip="${u.vipMember ? '0' : '1'}">
+                                    ${u.vipMember ? 'Revoke VIP' : 'Grant VIP'}
+                                  </button>
+                                ` : ''}
+                                <button type="button" class="btn ${isSuspended ? 'btn-primary' : 'btn-danger'} btn-xs" data-toggle-user-status="${dom.escapeHtml(u.id)}" data-next-status="${isSuspended ? 'active' : 'suspended'}">
+                                  ${isSuspended ? 'Reactivate' : 'Suspend'}
+                                </button>
+                              </div>`}
                         </td>
                       </tr>
                     `;
@@ -790,10 +797,6 @@
                 ${icons.ui('compass', 15)}
                 <span class="admin-nav-text">Customer Explore</span>
               </a>
-              <a href="#/matches" class="admin-rail-link" title="Open Match Lobby">
-                ${icons.ui('flame', 15)}
-                <span class="admin-nav-text">Matchmaking Lobby</span>
-              </a>
             </div>
           </aside>
 
@@ -938,6 +941,21 @@
               await api.PlatformAdminService.updateUserAccountStatus(uid, nextStatus, currentUser);
               store.bumpRevision();
               dom.showToast(nextStatus === 'suspended' ? 'User account suspended.' : 'User account reactivated.', 'info');
+              paintAdmin({ preserveScroll: true });
+            } catch (err) {
+              dom.showToast(err.message, 'error');
+            }
+          });
+        });
+
+        rootEl.querySelectorAll('[data-toggle-user-vip]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            const uid = btn.getAttribute('data-toggle-user-vip');
+            const nextVip = btn.getAttribute('data-next-vip') === '1';
+            try {
+              await api.PlatformAdminService.updateUserVipStatus(uid, nextVip, currentUser);
+              store.bumpRevision();
+              dom.showToast(nextVip ? 'Black VIP membership granted.' : 'Black VIP membership revoked.', 'success');
               paintAdmin({ preserveScroll: true });
             } catch (err) {
               dom.showToast(err.message, 'error');

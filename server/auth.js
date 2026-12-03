@@ -108,8 +108,63 @@ function assertProductionAuthConfig() {
   }
 }
 
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(String(value || ''), 'utf8').digest('hex');
+}
+
+function generateOtpCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function parseCookies(req) {
+  const header = (req && req.headers && req.headers.cookie) || '';
+  const out = {};
+  if (!header) return out;
+  header.split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx <= 0) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch (_err) {
+      out[key] = val;
+    }
+  });
+  return out;
+}
+
+function isRequestSecure(req) {
+  const proto = String((req && req.headers && req.headers['x-forwarded-proto']) || '').split(',')[0].trim().toLowerCase();
+  return proto === 'https' || Boolean(req && req.socket && req.socket.encrypted);
+}
+
+function buildSessionCookie(token, { maxAgeSec, isSecure, cookieName = 'tg_session' } = {}) {
+  const parts = [`${cookieName}=${encodeURIComponent(String(token || ''))}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  if (typeof maxAgeSec === 'number' && maxAgeSec > 0) {
+    parts.push(`Max-Age=${Math.floor(maxAgeSec)}`);
+  }
+  if (isSecure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function buildClearSessionCookie({ isSecure, cookieName = 'tg_session' } = {}) {
+  const parts = [`${cookieName}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
+  if (isSecure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function signOAuthState(payload) {
+  return signJwt({ ...payload, nonce: crypto.randomBytes(12).toString('hex') }, undefined, 10 * 60);
+}
+
+function verifyOAuthState(token) {
+  return verifyJwt(token);
+}
+
 module.exports = {
   DEFAULT_JWT_SECRET,
+  SESSION_TTL_SEC,
   hashPasswordScrypt,
   verifyPasswordScrypt,
   signJwt,
@@ -117,4 +172,12 @@ module.exports = {
   verifyRazorpaySignature,
   verifyRazorpayWebhookSignature,
   assertProductionAuthConfig,
+  sha256Hex,
+  generateOtpCode,
+  parseCookies,
+  isRequestSecure,
+  buildSessionCookie,
+  buildClearSessionCookie,
+  signOAuthState,
+  verifyOAuthState,
 };

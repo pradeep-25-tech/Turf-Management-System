@@ -629,3 +629,258 @@ test('Production Hardening: static allowlist blocks sensitive files, HEAD /healt
   assert.equal(resch.data.booking.discountAmount, 800);
   assert.equal(resch.data.booking.grandTotal, 3360);
 });
+
+test('End-to-End Real Auth: Email OTP verification, account lockout, HttpOnly revocable cookie sessions, password reset & Google OAuth', async (t) => {
+  const prevGid = process.env.GOOGLE_CLIENT_ID;
+  const prevGsec = process.env.GOOGLE_CLIENT_SECRET;
+  process.env.GOOGLE_CLIENT_ID = 'test-google-client-id';
+  process.env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret';
+
+  const ctx = await startTestServer({ rateLimitMax: 25 });
+  t.after(() => {
+    if (prevGid === undefined) delete process.env.GOOGLE_CLIENT_ID;
+    else process.env.GOOGLE_CLIENT_ID = prevGid;
+    if (prevGsec === undefined) delete process.env.GOOGLE_CLIENT_SECRET;
+    else process.env.GOOGLE_CLIENT_SECRET = prevGsec;
+    return ctx.close();
+  });
+
+  // 1. Auth providers capability endpoint reflects Google OAuth
+  const prov = await ctx.apiFetch('GET', '/api/v1/auth/providers');
+  assert.equal(prov.status, 200);
+  assert.equal(prov.data.googleEnabled, true);
+
+  // 2. Google OAuth redirect & CSRF state cookie
+  const oauthInit = await fetch(`${ctx.baseUrl}/api/v1/auth/google`, { redirect: 'manual' });
+  assert.equal(oauthInit.status, 302);
+  const loc = oauthInit.headers.get('location') || '';
+  assert.match(loc, /^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth/);
+  assert.match(oauthInit.headers.get('set-cookie') || '', /tg_oauth_state=/);
+
+  // 3. Signup creates unverified user, sets HttpOnly cookie, issues OTP -> verify OTP works
+  const regRaw = await fetch(`${ctx.baseUrl}/api/v1/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'Riya Kapoor',
+      email: 'riya.auth@turfgrid.in',
+      phone: '9876501234',
+      password: 'RiyaPass123',
+      role: 'customer',
+    }),
+  });
+  assert.equal(regRaw.status, 201);
+  const setCookie = regRaw.headers.get('set-cookie') || '';
+  assert.match(setCookie, /tg_session=/);
+  assert.match(setCookie, /HttpOnly/i);
+  const cookiePair = setCookie.split(';')[0];
+
+  const regJson = await regRaw.json();
+  assert.equal(regJson.user.emailVerified, false);
+  assert.match(regJson.devPreviewCode, /^\d{6}$/);
+
+  // Cookie auth works on /api/v1/auth/me without Authorization Bearer header
+  const meCookie = await fetch(`${ctx.baseUrl}/api/v1/auth/me`, { headers: { Cookie: cookiePair } });
+  assert.equal(meCookie.status, 200);
+
+  // Wrong OTP rejected, right OTP flips emailVerified to true
+  const badOtp = await fetch(`${ctx.baseUrl}/api/v1/auth/verify-email/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+    body: JSON.stringify({ code: '000000' }),
+  });
+  assert.equal(badOtp.status, 400);
+
+  const okOtp = await fetch(`${ctx.baseUrl}/api/v1/auth/verify-email/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Cookie: cookiePair },
+    body: JSON.stringify({ code: regJson.devPreviewCode }),
+  });
+  assert.equal(okOtp.status, 200);
+  assert.equal((await okOtp.json()).user.emailVerified, true);
+
+  // 4. Multiple device sessions & change-password revokes secondary sessions
+  const dev2Login = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'riya.auth@turfgrid.in',
+    password: 'RiyaPass123',
+  });
+  assert.equal(dev2Login.status, 200);
+  const sessList = await ctx.apiFetch('GET', '/api/v1/auth/sessions', undefined, regJson.token);
+  assert.equal(sessList.status, 200);
+  assert.ok(sessList.data.sessions.length >= 2);
+
+  const chPw = await ctx.apiFetch(
+    'POST',
+    '/api/v1/auth/change-password',
+    { currentPassword: 'RiyaPass123', newPassword: 'RiyaNewPass99' },
+    regJson.token
+  );
+  assert.equal(chPw.status, 200);
+
+  // Device 2 JWT is revoked cleanly on server, while Device 1 stays active
+  const dev2Me = await ctx.apiFetch('GET', '/api/v1/auth/me', undefined, dev2Login.data.token);
+  assert.equal(dev2Me.status, 401);
+  const dev1Me = await ctx.apiFetch('GET', '/api/v1/auth/me', undefined, regJson.token);
+  assert.equal(dev1Me.status, 200);
+
+  // 5. Logout revokes Device 1 session immediately
+  const out = await ctx.apiFetch('POST', '/api/v1/auth/logout', {}, regJson.token);
+  assert.equal(out.status, 200);
+  const dev1AfterOut = await ctx.apiFetch('GET', '/api/v1/auth/me', undefined, regJson.token);
+  assert.equal(dev1AfterOut.status, 401);
+
+  // 6. 5 consecutive wrong passwords lock out account (429)
+  for (let i = 0; i < 5; i++) {
+    const wrong = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'riya.auth@turfgrid.in',
+      password: 'WrongPassword0',
+    });
+    assert.equal(wrong.status, 401);
+  }
+  const locked = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'riya.auth@turfgrid.in',
+    password: 'RiyaNewPass99',
+  });
+  assert.equal(locked.status, 429);
+
+  // 7. Reset password unlocks account cleanly
+  const rstReq = await ctx.apiFetch('POST', '/api/v1/auth/reset-request', { email: 'riya.auth@turfgrid.in' });
+  assert.equal(rstReq.status, 200);
+  assert.match(rstReq.data.resetToken, /^\d{6}$/);
+  const rstConf = await ctx.apiFetch('POST', '/api/v1/auth/reset-confirm', {
+    email: 'riya.auth@turfgrid.in',
+    token: rstReq.data.resetToken,
+    newPassword: 'RiyaUnlocked88',
+  });
+  assert.equal(rstConf.status, 200);
+  const loginAfterReset = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'riya.auth@turfgrid.in',
+    password: 'RiyaUnlocked88',
+  });
+  assert.equal(loginAfterReset.status, 200);
+});
+
+test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin check, and Admin-only VIP governance', async (t) => {
+  const ctx = await startTestServer({ allowDemoVipToggle: false });
+  t.after(() => ctx.close());
+
+  const healthRes = await fetch(`${ctx.baseUrl}/api/v1/health`);
+  assert.equal(healthRes.status, 200);
+  const csp = healthRes.headers.get('content-security-policy') || '';
+  assert.ok(csp.includes("default-src 'self'"), 'Expected strict default-src self CSP header');
+
+  const favRes = await fetch(`${ctx.baseUrl}/favicon.ico`);
+  assert.equal(favRes.status, 204);
+
+  const robotsRes = await fetch(`${ctx.baseUrl}/robots.txt`);
+  assert.equal(robotsRes.status, 200);
+  const robotsText = await robotsRes.text();
+  assert.ok(robotsText.includes('User-agent: *'));
+
+  const providersRes = await ctx.apiFetch('GET', '/api/v1/auth/providers');
+  assert.equal(providersRes.status, 200);
+  assert.equal(providersRes.data.demoVipToggleEnabled, false);
+
+  const reg = await ctx.apiFetch('POST', '/api/v1/auth/register', {
+    name: 'Kabir Tester',
+    email: 'kabir.hardening@turfgrid.in',
+    phone: '9876543111',
+    password: 'Password@123',
+    role: 'customer',
+  });
+  assert.equal(reg.status, 201);
+  assert.equal(reg.data.user.vipMember, false);
+
+  const setCookie = reg.headers.get('set-cookie') || '';
+  const cookiePair = setCookie.split(';')[0];
+  assert.ok(cookiePair.startsWith('tg_session='), 'Expected HttpOnly session cookie on register');
+
+  // Cross-origin cookie-only mutation must be rejected by CSRF origin guard
+  const csrfBlocked = await ctx.apiFetch(
+    'PATCH',
+    '/api/v1/auth/profile',
+    { name: 'Tampered Name' },
+    null,
+    {
+      Cookie: cookiePair,
+      Origin: 'https://evil.example.com',
+    }
+  );
+  assert.equal(csrfBlocked.status, 403);
+
+  // Customer cannot self-promote to VIP when demoVipToggleEnabled is false
+  const selfVipAttempt = await ctx.apiFetch(
+    'PATCH',
+    '/api/v1/auth/profile',
+    { name: 'Kabir Verified', vipMember: true },
+    reg.data.token
+  );
+  assert.equal(selfVipAttempt.status, 200);
+  assert.equal(selfVipAttempt.data.user.vipMember, false);
+
+  // Admin can grant and revoke VIP status for the customer
+  const adminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+    email: 'admin@turfgrid.in',
+    password: process.env.ADMIN_PASSWORD || 'Admin@123',
+  });
+  assert.equal(adminLogin.status, 200);
+
+  const grantRes = await ctx.apiFetch(
+    'PATCH',
+    `/api/v1/admin/users/${encodeURIComponent(reg.data.user.id)}/vip`,
+    { vipMember: true },
+    adminLogin.data.token
+  );
+  assert.equal(grantRes.status, 200);
+  assert.equal(grantRes.data.user.vipMember, true);
+
+  const revokeRes = await ctx.apiFetch(
+    'PATCH',
+    `/api/v1/admin/users/${encodeURIComponent(reg.data.user.id)}/vip`,
+    { vipMember: false },
+    adminLogin.data.token
+  );
+  assert.equal(revokeRes.status, 200);
+  assert.equal(revokeRes.data.user.vipMember, false);
+});
+
+test('Production seeding randomizes sample customer/owner passwords unless KEEP_DEMO_PASSWORDS=true', async () => {
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    JWT_SECRET: process.env.JWT_SECRET,
+    KEEP_DEMO_PASSWORDS: process.env.KEEP_DEMO_PASSWORDS,
+    ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+  };
+  let ctx = null;
+  try {
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'prod-test-strong-secret-0123456789abcdef';
+    process.env.ADMIN_PASSWORD = 'ProdAdminStrongPassword99!';
+    delete process.env.KEEP_DEMO_PASSWORDS;
+
+    ctx = await startTestServer();
+    const providersRes = await ctx.apiFetch('GET', '/api/v1/auth/providers');
+    assert.equal(providersRes.status, 200);
+    assert.equal(providersRes.data.demoVipToggleEnabled, false);
+
+    // Sample player must NOT log in with default dev password in production
+    const badDemoLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'aarav@turfgrid.in',
+      password: 'Player@123',
+    });
+    assert.equal(badDemoLogin.status, 401);
+
+    // Configured ADMIN_PASSWORD still works cleanly
+    const prodAdminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'admin@turfgrid.in',
+      password: 'ProdAdminStrongPassword99!',
+    });
+    assert.equal(prodAdminLogin.status, 200);
+  } finally {
+    if (ctx) await ctx.close();
+    for (const key of Object.keys(prevEnv)) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key];
+    }
+  }
+});

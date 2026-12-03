@@ -1185,6 +1185,7 @@
       const res = await fetch(`${base}${path}`, {
         method,
         headers,
+        credentials: 'same-origin',
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       let data = {};
@@ -1263,7 +1264,7 @@
 
       async releaseHolds(currentUser) {
         if (isRemoteApiMode()) {
-          if (!getAuthToken()) return { released: true };
+          if (!currentUser && !getAuthToken()) return { released: true };
           return cloudRequest('DELETE', '/api/v1/slots/hold');
         }
         const db = await adapter.fetchSnapshot();
@@ -1899,6 +1900,22 @@
         const target = (db.users || []).find((u) => u.id === userId);
         if (!target) throw new Error('User not found.');
         target.accountStatus = accountStatus === 'suspended' ? 'suspended' : 'active';
+        await adapter.saveSnapshot(db);
+        const { passwordHash, salt, ...safeUser } = target;
+        return { user: safeUser };
+      },
+
+      async updateUserVipStatus(userId, vipMember, currentUser) {
+        assertWebsiteAdmin(currentUser);
+        if (isRemoteApiMode()) {
+          return cloudRequest('PATCH', `/api/v1/admin/users/${encodeURIComponent(userId)}/vip`, {
+            vipMember: Boolean(vipMember),
+          });
+        }
+        const db = await adapter.fetchSnapshot();
+        const target = (db.users || []).find((u) => u.id === userId);
+        if (!target) throw new Error('User not found.');
+        target.vipMember = Boolean(vipMember);
         await adapter.saveSnapshot(db);
         const { passwordHash, salt, ...safeUser } = target;
         return { user: safeUser };

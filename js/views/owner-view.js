@@ -789,10 +789,6 @@
                 ${icons.ui('compass', 15)}
                 <span class="admin-nav-text">Public Explore</span>
               </a>
-              <a href="#/matches" class="admin-rail-link" title="Open Match Lobby">
-                ${icons.ui('flame', 15)}
-                <span class="admin-nav-text">Matchmaking Lobby</span>
-              </a>
             </div>
           </aside>
 

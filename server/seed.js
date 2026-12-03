@@ -3,6 +3,7 @@
  */
 'use strict';
 
+const crypto = require('node:crypto');
 const frontendSeed = require('../js/data/seed.js');
 const format = require('../js/utils/format.js');
 const { hashPasswordScrypt } = require('./auth.js');
@@ -63,12 +64,15 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
     console.warn('[Security] ADMIN_PASSWORD env var is not set; using default seeded admin password until updated.');
   }
 
+  const keepDemoPasswords = process.env.NODE_ENV !== 'production' || process.env.KEEP_DEMO_PASSWORDS === 'true';
+  const randDemoPw = () => crypto.randomBytes(18).toString('hex');
+
   const demoPasswords = {
-    'user-player-aarav': 'Player@123',
-    'user-vip-meera': 'Vip@1234',
-    'user-owner-vikram': 'Owner@123',
-    'user-owner-ananya': 'Owner@123',
-    'user-owner-kabir': 'Owner@123',
+    'user-player-aarav': keepDemoPasswords ? 'Player@123' : randDemoPw(),
+    'user-vip-meera': keepDemoPasswords ? 'Vip@1234' : randDemoPw(),
+    'user-owner-vikram': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
+    'user-owner-ananya': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
+    'user-owner-kabir': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
     'user-admin-platform': envAdminPassword && envAdminPassword.length >= 8 ? envAdminPassword : 'Admin@123',
   };
 
@@ -322,6 +326,8 @@ function resetDatabase(turfDb, refDate) {
       'addons',
       'categories_store',
       'turfs',
+      'email_verifications',
+      'auth_sessions',
       'password_resets',
       'users',
     ];

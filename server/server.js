@@ -14,6 +14,7 @@ const pricing = require('../js/services/pricing.js');
 const seedMod = require('../js/data/seed.js');
 const { TurfDb, mapTurfRow, mapBookingRow, mapUserRow, mapReviewRow } = require('./db.js');
 const authSec = require('./auth.js');
+const mailer = require('./mailer.js');
 const { seedDatabaseIfEmpty, resetDatabase } = require('./seed.js');
 const { restoreDatabaseIfAvailable, createBackupScheduler } = require('./cloud-backup.js');
 
@@ -53,8 +54,13 @@ function createTurfServer(options) {
     return process.env.ALLOW_ADMIN_RESET === 'true' || process.env.NODE_ENV !== 'production';
   }
 
-  function getSecurityHeaders() {
-    return {
+  function isDemoVipToggleEnabled() {
+    if (typeof opts.allowDemoVipToggle === 'boolean') return opts.allowDemoVipToggle;
+    return process.env.ALLOW_DEMO_VIP_TOGGLE === 'true' || process.env.NODE_ENV !== 'production';
+  }
+
+  function getSecurityHeaders(req) {
+    const headers = {
       'Access-Control-Allow-Origin': ALLOWED_ORIGIN,
       'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS, HEAD',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
@@ -62,7 +68,31 @@ function createTurfServer(options) {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Permissions-Policy': 'camera=(self), microphone=()',
+      'Content-Security-Policy':
+        "default-src 'self'; script-src 'self' https://checkout.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://api.razorpay.com https://lumberjack.razorpay.com; frame-src https://api.razorpay.com; object-src 'none'; base-uri 'self'",
     };
+    if (req && authSec.isRequestSecure(req)) {
+      headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains';
+    }
+    return headers;
+  }
+
+  function verifyCookieCsrfOrigin(req) {
+    const hasAuthBearer = String((req.headers && req.headers.authorization) || '').startsWith('Bearer ');
+    if (hasAuthBearer) return true;
+    const cookies = authSec.parseCookies(req);
+    if (!cookies.tg_session) return true;
+    const originHeader = String((req.headers && req.headers.origin) || '').trim();
+    if (!originHeader) return true;
+    try {
+      const originHost = new URL(originHeader).host;
+      const reqHost = String((req.headers && req.headers.host) || '').trim();
+      if (originHost && reqHost && originHost === reqHost) return true;
+      if (ALLOWED_ORIGIN !== '*' && originHeader === ALLOWED_ORIGIN) return true;
+      return false;
+    } catch (_err) {
+      return false;
+    }
   }
 
   function getClientIp(req) {
@@ -91,33 +121,6 @@ function createTurfServer(options) {
     recent.push(now);
     rateBuckets.set(key, recent);
     return true;
-  }
-
-  async function sendTransactionalEmail({ to, subject, text }) {
-    if (!process.env.RESEND_API_KEY) {
-      if (process.env.NODE_ENV !== 'production') {
-        console.info(`[Email Dev Preview -> ${to}] ${subject}: ${text}`);
-      }
-      return { sent: false };
-    }
-    try {
-      const resp = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${process.env.RESEND_API_KEY}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          from: process.env.RESEND_FROM_EMAIL || 'TurfGrid <no-reply@turfgrid.in>',
-          to: [to],
-          subject,
-          text,
-        }),
-      });
-      return { sent: resp.ok };
-    } catch (_err) {
-      return { sent: false };
-    }
   }
 
   function broadcastEvent(eventName, payload) {
@@ -170,15 +173,92 @@ function createTurfServer(options) {
     }
   }
 
-  function getAuthUser(req) {
+  function issueAuthSession(req, userRow, options) {
+    const optsSes = options || {};
+    const rememberMe = optsSes.rememberMe !== false;
+    const ttlSec = rememberMe ? authSec.SESSION_TTL_SEC : 24 * 60 * 60;
+    const sid = `ses_${crypto.randomBytes(12).toString('hex')}`;
+    const nowIso = new Date().toISOString();
+    const expiresAt = Date.now() + ttlSec * 1000;
+    const ua = String((req && req.headers && req.headers['user-agent']) || '').slice(0, 180);
+    const ip = getClientIp(req);
+
+    turfDb.db
+      .prepare(
+        'INSERT INTO auth_sessions (id, user_id, user_agent, ip_address, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(sid, userRow.id, ua, ip, nowIso, expiresAt, '');
+
+    turfDb.db
+      .prepare('UPDATE users SET last_login_at = ?, failed_login_attempts = 0, locked_until = 0 WHERE id = ?')
+      .run(nowIso, userRow.id);
+
+    const token = authSec.signJwt({ userId: userRow.id, role: userRow.role, sid }, undefined, ttlSec);
+    const cookieHeader = authSec.buildSessionCookie(token, {
+      maxAgeSec: rememberMe ? authSec.SESSION_TTL_SEC : undefined,
+      isSecure: authSec.isRequestSecure(req),
+    });
+    return { token, cookieHeader, sid };
+  }
+
+  function revokeUserSessions(userId, exceptSid) {
+    const nowIso = new Date().toISOString();
+    if (exceptSid) {
+      turfDb.db
+        .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at = ''")
+        .run(nowIso, userId, exceptSid);
+    } else {
+      turfDb.db
+        .prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''")
+        .run(nowIso, userId);
+    }
+  }
+
+  async function issueAndSendEmailOtp(userRow) {
+    const code = authSec.generateOtpCode();
+    const now = Date.now();
+    turfDb.db
+      .prepare(
+        'INSERT OR REPLACE INTO email_verifications (email, code_hash, expires_at, attempts, last_sent_at) VALUES (?, ?, ?, 0, ?)'
+      )
+      .run(userRow.email, authSec.sha256Hex(code), now + RESET_TTL_MS, now);
+
+    const mailRes = await mailer.sendAuthOtpEmail({
+      to: userRow.email,
+      purpose: 'verify',
+      code,
+      name: userRow.name,
+    });
+    const isProdOrMailer = process.env.NODE_ENV === 'production' || mailer.isConfigured();
+    return {
+      sent: Boolean(mailRes.sent || isProdOrMailer),
+      ...(isProdOrMailer ? {} : { devPreviewCode: code }),
+    };
+  }
+
+  function getAuthContext(req) {
     const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const cookies = authSec.parseCookies(req);
+    const token = bearer || cookies.tg_session || '';
     if (!token) return null;
+
     const claims = authSec.verifyJwt(token);
     if (!claims || !claims.userId) return null;
+
+    if (claims.sid) {
+      const ses = turfDb.db.prepare('SELECT * FROM auth_sessions WHERE id = ? AND user_id = ?').get(claims.sid, claims.userId);
+      if (!ses || ses.revoked_at || Date.now() > Number(ses.expires_at)) return null;
+    }
+
     const row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(claims.userId);
     if (!row || row.account_status === 'suspended') return null;
-    return mapUserRow(row, false);
+    return { user: mapUserRow(row, false), sid: claims.sid || '' };
+  }
+
+  function getAuthUser(req) {
+    const ctx = getAuthContext(req);
+    return ctx ? ctx.user : null;
   }
 
   function isTurfRowPublic(turfRow) {
@@ -413,6 +493,25 @@ function createTurfServer(options) {
       return;
     }
 
+    if (cleanPath === '/favicon.ico') {
+      res.writeHead(204, { ...getSecurityHeaders(), 'Cache-Control': 'public, max-age=86400' });
+      res.end();
+      return;
+    }
+
+    if (cleanPath === '/robots.txt') {
+      const txt = 'User-agent: *\nAllow: /\nDisallow: /api/\n';
+      res.writeHead(200, {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=86400',
+        'Content-Length': Buffer.byteLength(txt),
+        ...getSecurityHeaders(),
+      });
+      if (method !== 'HEAD') res.end(txt);
+      else res.end();
+      return;
+    }
+
     if (!isPublicStaticPath(cleanPath)) {
       res.writeHead(403, getSecurityHeaders());
       res.end('Forbidden');
@@ -456,7 +555,13 @@ function createTurfServer(options) {
   async function handleApiRequest(req, res, urlObj) {
     const pathname = urlObj.pathname;
     const method = req.method;
-    const user = getAuthUser(req);
+    if ((method === 'POST' || method === 'PATCH' || method === 'DELETE') && pathname !== '/api/v1/payments/webhook') {
+      if (!verifyCookieCsrfOrigin(req)) {
+        return sendJson(res, 403, { error: 'Cross-origin cookie request rejected.' });
+      }
+    }
+    const authCtx = getAuthContext(req);
+    const user = authCtx ? authCtx.user : null;
 
     if (pathname === '/api/v1/health' && (method === 'GET' || method === 'HEAD')) {
       const payload = {
@@ -510,6 +615,150 @@ function createTurfServer(options) {
     }
 
     // AUTH ENDPOINTS
+    if (pathname === '/api/v1/auth/providers' && method === 'GET') {
+      return sendJson(res, 200, {
+        googleEnabled: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
+        mailerConfigured: mailer.isConfigured(),
+        mailerProvider: mailer.getProviderName(),
+        demoVipToggleEnabled: isDemoVipToggleEnabled(),
+      });
+    }
+
+    if (pathname === '/api/v1/auth/google' && method === 'GET') {
+      const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+      const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+      if (!clientId || !clientSecret) {
+        return sendJson(res, 501, { error: 'Google OAuth is not configured on this server yet.' });
+      }
+      const proto = authSec.isRequestSecure(req) ? 'https' : 'http';
+      const baseOrigin = String(process.env.APP_BASE_URL || `${proto}://${req.headers.host || '127.0.0.1:8787'}`).replace(/\/+$/, '');
+      const callbackUrl = `${baseOrigin}/api/v1/auth/google/callback`;
+      const redirectHash = String(urlObj.searchParams.get('redirect') || '#/').slice(0, 120);
+      const stateJwt = authSec.signOAuthState({ redirect: redirectHash });
+      const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+      authUrl.searchParams.set('client_id', clientId);
+      authUrl.searchParams.set('redirect_uri', callbackUrl);
+      authUrl.searchParams.set('response_type', 'code');
+      authUrl.searchParams.set('scope', 'openid email profile');
+      authUrl.searchParams.set('state', stateJwt);
+      authUrl.searchParams.set('prompt', 'select_account');
+
+      const stateCookie = authSec.buildSessionCookie(stateJwt, {
+        maxAgeSec: 600,
+        isSecure: authSec.isRequestSecure(req),
+        cookieName: 'tg_oauth_state',
+      });
+      res.writeHead(302, {
+        Location: authUrl.toString(),
+        'Set-Cookie': stateCookie,
+        ...getSecurityHeaders(),
+      });
+      res.end();
+      return;
+    }
+
+    if (pathname === '/api/v1/auth/google/callback' && method === 'GET') {
+      const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
+      const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+      const clearOAuthCookie = authSec.buildClearSessionCookie({
+        isSecure: authSec.isRequestSecure(req),
+        cookieName: 'tg_oauth_state',
+      });
+      const redirectWithError = (errMsg) => {
+        res.writeHead(302, {
+          Location: `/#/?auth_error=${encodeURIComponent(errMsg)}`,
+          'Set-Cookie': clearOAuthCookie,
+          ...getSecurityHeaders(),
+        });
+        res.end();
+      };
+
+      if (!clientId || !clientSecret) return redirectWithError('Google OAuth is not configured.');
+      if (urlObj.searchParams.get('error')) {
+        return redirectWithError('Google sign-in was cancelled.');
+      }
+
+      const code = urlObj.searchParams.get('code');
+      const state = urlObj.searchParams.get('state');
+      const cookies = authSec.parseCookies(req);
+      const verifiedState = state && cookies.tg_oauth_state === state ? authSec.verifyOAuthState(state) : null;
+      if (!code || !verifiedState) {
+        return redirectWithError('Invalid or expired Google OAuth session state.');
+      }
+
+      const proto = authSec.isRequestSecure(req) ? 'https' : 'http';
+      const baseOrigin = String(process.env.APP_BASE_URL || `${proto}://${req.headers.host || '127.0.0.1:8787'}`).replace(/\/+$/, '');
+      const callbackUrl = `${baseOrigin}/api/v1/auth/google/callback`;
+
+      try {
+        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            code,
+            client_id: clientId,
+            client_secret: clientSecret,
+            redirect_uri: callbackUrl,
+            grant_type: 'authorization_code',
+          }),
+        });
+        const tokenJson = await tokenRes.json();
+        if (!tokenRes.ok || !tokenJson.access_token) {
+          return redirectWithError('Unable to verify Google authorization code.');
+        }
+
+        const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+          headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        });
+        const gUser = await profileRes.json();
+        if (!profileRes.ok || !gUser.email || !gUser.sub) {
+          return redirectWithError('Unable to read Google profile details.');
+        }
+        if (gUser.email_verified === false) {
+          return redirectWithError('Please use a verified Google email address.');
+        }
+
+        const cleanEmail = String(gUser.email).trim().toLowerCase();
+        let row = turfDb.db.prepare('SELECT * FROM users WHERE google_sub = ? OR email = ?').get(gUser.sub, cleanEmail);
+        if (row) {
+          if (row.account_status === 'suspended') {
+            return redirectWithError('Account suspended by Website Admin.');
+          }
+          turfDb.db
+            .prepare('UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?')
+            .run(gUser.sub, row.id);
+          row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(row.id);
+        } else {
+          const { salt, hash } = authSec.hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
+          const userId = `user-customer-${Date.now()}`;
+          const nowIso = new Date().toISOString();
+          const cleanName = String(gUser.name || cleanEmail.split('@')[0] || 'TurfGrid Player').trim().slice(0, 60);
+          turfDb.db
+            .prepare(`
+              INSERT INTO users (
+                id, name, email, phone, role, vip_member, favorite_sport,
+                account_status, verification_status, business_name, business_city, license_number, verification_note,
+                salt, password_hash, email_verified, auth_provider, google_sub, created_at
+              ) VALUES (?, ?, ?, ?, 'customer', 0, 'Football', 'active', 'none', '', '', '', '', ?, ?, 1, 'google', ?, ?)
+            `)
+            .run(userId, cleanName, cleanEmail, '9000000000', salt, hash, gUser.sub, nowIso);
+          row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+        }
+
+        const { cookieHeader } = issueAuthSession(req, row, { rememberMe: true });
+        const destHash = verifiedState.redirect && verifiedState.redirect.startsWith('#') ? verifiedState.redirect : '#/';
+        res.writeHead(302, {
+          Location: `/${destHash}`,
+          'Set-Cookie': [cookieHeader, clearOAuthCookie],
+          ...getSecurityHeaders(),
+        });
+        res.end();
+        return;
+      } catch (_err) {
+        return redirectWithError('Google authentication encountered a temporary error.');
+      }
+    }
+
     if (pathname === '/api/v1/auth/me' && method === 'GET') {
       if (!user) return sendJson(res, 401, { error: 'Not authenticated.' });
       return sendJson(res, 200, { user });
@@ -523,14 +772,32 @@ function createTurfServer(options) {
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const row = turfDb.db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+      if (row && Number(row.locked_until) > Date.now()) {
+        const minsLeft = Math.max(1, Math.ceil((Number(row.locked_until) - Date.now()) / 60000));
+        return sendJson(
+          res,
+          429,
+          { error: `Account temporarily locked after repeated wrong passwords. Try again in ${minsLeft} minute(s) or reset your password.` },
+          { 'Retry-After': String(minsLeft * 60) }
+        );
+      }
+
       if (!row || !authSec.verifyPasswordScrypt(password, row.salt, row.password_hash)) {
+        if (row) {
+          const nextAttempts = Number(row.failed_login_attempts || 0) + 1;
+          const lockUntil = nextAttempts >= 5 ? Date.now() + 15 * 60 * 1000 : 0;
+          turfDb.db
+            .prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?')
+            .run(nextAttempts >= 5 ? 0 : nextAttempts, lockUntil, row.id);
+        }
         return sendJson(res, 401, { error: 'Invalid email or password.' });
       }
       if (row.account_status === 'suspended') {
         return sendJson(res, 403, { error: 'Account suspended by Website Admin. Contact platform support.' });
       }
-      const token = authSec.signJwt({ userId: row.id, role: row.role });
-      return sendJson(res, 200, { user: mapUserRow(row, false), token });
+      const { token, cookieHeader } = issueAuthSession(req, row, { rememberMe: body.rememberMe !== false });
+      const freshUser = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(row.id), false);
+      return sendJson(res, 200, { user: freshUser, token }, { 'Set-Cookie': cookieHeader });
     }
 
     if (pathname === '/api/v1/auth/register' && method === 'POST') {
@@ -571,8 +838,8 @@ function createTurfServer(options) {
           INSERT INTO users (
             id, name, email, phone, role, vip_member, favorite_sport,
             account_status, verification_status, business_name, business_city, license_number, verification_note,
-            salt, password_hash, created_at
-          ) VALUES (?, ?, ?, ?, ?, 0, 'Football', 'active', ?, ?, ?, ?, '', ?, ?, ?)
+            salt, password_hash, email_verified, auth_provider, created_at
+          ) VALUES (?, ?, ?, ?, ?, 0, 'Football', 'active', ?, ?, ?, ?, '', ?, ?, 0, 'local', ?)
         `)
         .run(
           userId,
@@ -589,10 +856,110 @@ function createTurfServer(options) {
           createdAt
         );
 
+      const userRow = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+      const otpRes = await issueAndSendEmailOtp(userRow);
+      const { token, cookieHeader } = issueAuthSession(req, userRow, { rememberMe: body.rememberMe !== false });
       const newUser = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(userId), false);
-      const token = authSec.signJwt({ userId: newUser.id, role: newUser.role });
       broadcastEvent('notifications:changed', {});
-      return sendJson(res, 201, { user: newUser, token });
+      return sendJson(
+        res,
+        201,
+        {
+          user: newUser,
+          token,
+          verificationSent: otpRes.sent,
+          ...(otpRes.devPreviewCode ? { devPreviewCode: otpRes.devPreviewCode } : {}),
+        },
+        { 'Set-Cookie': cookieHeader }
+      );
+    }
+
+    if (pathname === '/api/v1/auth/logout' && method === 'POST') {
+      if (authCtx && authCtx.sid) {
+        turfDb.db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), authCtx.sid);
+      }
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        { 'Set-Cookie': authSec.buildClearSessionCookie({ isSecure: authSec.isRequestSecure(req) }) }
+      );
+    }
+
+    if (pathname === '/api/v1/auth/logout-all' && method === 'POST') {
+      if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+      revokeUserSessions(user.id, null);
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        { 'Set-Cookie': authSec.buildClearSessionCookie({ isSecure: authSec.isRequestSecure(req) }) }
+      );
+    }
+
+    if (pathname === '/api/v1/auth/sessions' && method === 'GET') {
+      if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+      const now = Date.now();
+      const rows = turfDb.db
+        .prepare("SELECT id, user_agent, ip_address, created_at, expires_at FROM auth_sessions WHERE user_id = ? AND revoked_at = '' AND expires_at > ? ORDER BY created_at DESC")
+        .all(user.id, now);
+      return sendJson(res, 200, {
+        sessions: rows.map((r) => ({
+          id: r.id,
+          userAgent: r.user_agent || 'Browser Session',
+          ipAddress: r.ip_address || '',
+          createdAt: r.created_at,
+          isCurrent: Boolean(authCtx && authCtx.sid === r.id),
+        })),
+      });
+    }
+
+    if (pathname === '/api/v1/auth/verify-email/send' && method === 'POST') {
+      if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+      if (!checkRateLimit(req, 'auth_verify_send', 10)) {
+        return sendJson(res, 429, { error: 'Too many verification code requests. Please wait a minute.' });
+      }
+      const row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
+      if (row.email_verified) return sendJson(res, 200, { ok: true, alreadyVerified: true, user });
+      const prev = turfDb.db.prepare('SELECT last_sent_at FROM email_verifications WHERE email = ?').get(row.email);
+      if (prev && Date.now() - Number(prev.last_sent_at) < 45 * 1000) {
+        const waitSec = Math.ceil((45 * 1000 - (Date.now() - Number(prev.last_sent_at))) / 1000);
+        return sendJson(res, 429, { error: `Please wait ${waitSec}s before requesting another code.` });
+      }
+      const otpRes = await issueAndSendEmailOtp(row);
+      return sendJson(res, 200, {
+        ok: true,
+        sent: otpRes.sent,
+        message: 'A 6-digit verification code has been sent to your email.',
+        ...(otpRes.devPreviewCode ? { devPreviewCode: otpRes.devPreviewCode } : {}),
+      });
+    }
+
+    if (pathname === '/api/v1/auth/verify-email/confirm' && method === 'POST') {
+      if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
+      if (!checkRateLimit(req, 'auth_verify_confirm', 15)) {
+        return sendJson(res, 429, { error: 'Too many verification attempts. Please wait a minute.' }, { 'Retry-After': '60' });
+      }
+      const body = await readBody(req);
+      const code = String(body.code || '').trim();
+      if (!/^\d{6}$/.test(code)) {
+        return sendJson(res, 400, { error: 'Enter the 6-digit verification code sent to your email.' });
+      }
+      const entry = turfDb.db.prepare('SELECT * FROM email_verifications WHERE email = ?').get(user.email);
+      if (!entry || Date.now() > Number(entry.expires_at)) {
+        return sendJson(res, 400, { error: 'Verification code expired. Request a new code.' });
+      }
+      if (Number(entry.attempts || 0) >= 5) {
+        return sendJson(res, 429, { error: 'Too many invalid code attempts. Request a fresh verification code.' });
+      }
+      if (authSec.sha256Hex(code) !== entry.code_hash) {
+        turfDb.db.prepare('UPDATE email_verifications SET attempts = attempts + 1 WHERE email = ?').run(user.email);
+        return sendJson(res, 400, { error: 'Incorrect verification code.' });
+      }
+      turfDb.db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(user.id);
+      turfDb.db.prepare('DELETE FROM email_verifications WHERE email = ?').run(user.email);
+      const freshUser = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(user.id), false);
+      return sendJson(res, 200, { ok: true, user: freshUser });
     }
 
     if (pathname === '/api/v1/auth/reset-request' && method === 'POST') {
@@ -601,28 +968,32 @@ function createTurfServer(options) {
       }
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
-      const row = turfDb.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      const row = turfDb.db.prepare('SELECT id, name, email FROM users WHERE email = ?').get(email);
       if (!row) return sendJson(res, 404, { error: 'No account found with that email address.' });
-      const token = String(Math.floor(100000 + Math.random() * 900000));
+      const token = authSec.generateOtpCode();
       turfDb.db
-        .prepare('INSERT OR REPLACE INTO password_resets (email, token, expires_at) VALUES (?, ?, ?)')
-        .run(email, token, Date.now() + RESET_TTL_MS);
+        .prepare('INSERT OR REPLACE INTO password_resets (email, token, expires_at, attempts) VALUES (?, ?, ?, 0)')
+        .run(email, authSec.sha256Hex(token), Date.now() + RESET_TTL_MS);
 
-      const mailRes = await sendTransactionalEmail({
+      const mailRes = await mailer.sendAuthOtpEmail({
         to: email,
-        subject: 'TurfGrid Password Reset Verification Code',
-        text: `Your TurfGrid 6-digit password reset code is ${token}. It expires in 15 minutes.`,
+        purpose: 'reset',
+        code: token,
+        name: row.name,
       });
-      const isProdOrEmailConfigured = process.env.NODE_ENV === 'production' || Boolean(process.env.RESEND_API_KEY);
+      const isProdOrMailer = process.env.NODE_ENV === 'production' || mailer.isConfigured();
       return sendJson(res, 200, {
         email,
-        sent: mailRes.sent || isProdOrEmailConfigured,
+        sent: mailRes.sent || isProdOrMailer,
         message: 'A 6-digit verification code has been issued for your account.',
-        ...(isProdOrEmailConfigured ? {} : { resetToken: token }),
+        ...(isProdOrMailer ? {} : { resetToken: token }),
       });
     }
 
     if (pathname === '/api/v1/auth/reset-confirm' && method === 'POST') {
+      if (!checkRateLimit(req, 'auth_reset_confirm', 15)) {
+        return sendJson(res, 429, { error: 'Too many recovery attempts. Please wait a minute.' }, { 'Retry-After': '60' });
+      }
       const body = await readBody(req);
       const email = String(body.email || '').trim().toLowerCase();
       const token = String(body.token || '').trim();
@@ -630,13 +1001,24 @@ function createTurfServer(options) {
       if (newPassword.length < 8 || !/[A-Za-z]/.test(newPassword) || !/\d/.test(newPassword)) {
         return sendJson(res, 400, { error: 'Password must be 8+ chars with a letter and a number.' });
       }
-      const entry = turfDb.db.prepare('SELECT * FROM password_resets WHERE email = ? AND token = ?').get(email, token);
-      if (!entry || Date.now() > entry.expires_at) {
+      const entry = turfDb.db.prepare('SELECT * FROM password_resets WHERE email = ?').get(email);
+      if (!entry || Date.now() > Number(entry.expires_at)) {
         return sendJson(res, 400, { error: 'Invalid or expired recovery code.' });
       }
+      if (Number(entry.attempts || 0) >= 5) {
+        return sendJson(res, 429, { error: 'Too many wrong recovery attempts. Request a new code.' });
+      }
+      if (authSec.sha256Hex(token) !== entry.token) {
+        turfDb.db.prepare('UPDATE password_resets SET attempts = attempts + 1 WHERE email = ?').run(email);
+        return sendJson(res, 400, { error: 'Invalid recovery code.' });
+      }
       const { salt, hash } = authSec.hashPasswordScrypt(newPassword);
-      turfDb.db.prepare('UPDATE users SET salt = ?, password_hash = ? WHERE email = ?').run(salt, hash, email);
+      const targetUser = turfDb.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
+      turfDb.db
+        .prepare('UPDATE users SET salt = ?, password_hash = ?, failed_login_attempts = 0, locked_until = 0 WHERE email = ?')
+        .run(salt, hash, email);
       turfDb.db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
+      if (targetUser) revokeUserSessions(targetUser.id, null);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -647,7 +1029,9 @@ function createTurfServer(options) {
       const nextPhone = body.phone !== undefined ? String(body.phone).replace(/\D/g, '') : user.phone;
       const nextSport = body.favoriteSport !== undefined ? String(body.favoriteSport) : user.favoriteSport;
       const nextVip =
-        body.vipMember !== undefined && (user.role === 'customer' || user.role === 'player')
+        body.vipMember !== undefined &&
+        isDemoVipToggleEnabled() &&
+        (user.role === 'customer' || user.role === 'player')
           ? body.vipMember
             ? 1
             : 0
@@ -678,6 +1062,7 @@ function createTurfServer(options) {
       }
       const { salt, hash } = authSec.hashPasswordScrypt(newPassword);
       turfDb.db.prepare('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, user.id);
+      revokeUserSessions(user.id, authCtx ? authCtx.sid : null);
       return sendJson(res, 200, { ok: true });
     }
 
@@ -853,6 +1238,9 @@ function createTurfServer(options) {
     // ATOMIC BOOKING / RECURRING SERIES CREATION
     if (pathname === '/api/v1/bookings' && method === 'POST') {
       if (!user) return sendJson(res, 401, { error: 'Sign in required to confirm booking.' });
+      if (!checkRateLimit(req, 'bookings_create', 20)) {
+        return sendJson(res, 429, { error: 'Too many booking requests. Please slow down.' }, { 'Retry-After': '60' });
+      }
       const body = await readBody(req);
       const playerName = String(body.playerName || user.name).trim();
       const playerPhone = String(body.playerPhone || user.phone).replace(/\D/g, '');
@@ -1384,6 +1772,9 @@ function createTurfServer(options) {
       }
 
       if (pathname === '/api/v1/owner/uploads' && method === 'POST') {
+        if (!checkRateLimit(req, 'owner_upload', 20)) {
+          return sendJson(res, 429, { error: 'Too many uploads. Please wait a minute.' }, { 'Retry-After': '60' });
+        }
         const body = await readBody(req, 4 * 1024 * 1024);
         const dataUrl = String(body.dataUrl || '');
         const match = dataUrl.match(/^data:(image\/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$/);
@@ -1791,6 +2182,9 @@ function createTurfServer(options) {
 
     if (pathname === '/api/v1/tickets' && method === 'POST') {
       if (!user) return sendJson(res, 401, { error: 'Sign in required to submit a support ticket.' });
+      if (!checkRateLimit(req, 'tickets_create', 15)) {
+        return sendJson(res, 429, { error: 'Too many support requests. Please wait a minute.' }, { 'Retry-After': '60' });
+      }
       const body = await readBody(req);
       const subject = String(body.subject || '').trim();
       const message = String(body.message || '').trim();
@@ -2003,8 +2397,24 @@ function createTurfServer(options) {
         const body = await readBody(req);
         const cleanStatus = body.accountStatus === 'suspended' ? 'suspended' : 'active';
         turfDb.db.prepare('UPDATE users SET account_status = ? WHERE id = ?').run(cleanStatus, targetId);
+        if (cleanStatus === 'suspended') {
+          revokeUserSessions(targetId, null);
+        }
         recordAuditLog(user, `user_${cleanStatus}`, 'user', targetId, { email: target.email });
         broadcastEvent('slots:changed', {});
+        const updated = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(targetId), false);
+        return sendJson(res, 200, { user: updated });
+      }
+
+      const userVipMatch = pathname.match(/^\/api\/v1\/admin\/users\/([^/]+)\/vip$/);
+      if (userVipMatch && method === 'PATCH') {
+        const targetId = decodeURIComponent(userVipMatch[1]);
+        const target = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(targetId);
+        if (!target) return sendJson(res, 404, { error: 'User not found.' });
+        const body = await readBody(req);
+        const nextVip = body.vipMember ? 1 : 0;
+        turfDb.db.prepare('UPDATE users SET vip_member = ? WHERE id = ?').run(nextVip, targetId);
+        recordAuditLog(user, nextVip ? 'user_vip_granted' : 'user_vip_revoked', 'user', targetId, { email: target.email });
         const updated = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(targetId), false);
         return sendJson(res, 200, { user: updated });
       }

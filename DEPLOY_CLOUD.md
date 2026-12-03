@@ -48,9 +48,34 @@ Render's Free Web Service wipes its local container disk when the app sleeps or 
    - **`SUPABASE_SERVICE_ROLE_KEY`**: Paste from Step 2 *(leave blank only if skipping cloud persistence)*
    - **`ALLOWED_ORIGIN`**: Leave `*` for the first deploy (you will lock this to your exact `https://...onrender.com` URL in Step 4)
    - **`RAZORPAY_KEY_ID`**, **`RAZORPAY_KEY_SECRET`**, **`RAZORPAY_WEBHOOK_SECRET`**: Optional Razorpay Test/Live keys (leave empty to keep clean demo checkout active)
-   - **`RESEND_API_KEY`**: Optional Resend key (3,000 emails/mo free) for password-reset code emails (leave empty if unused)
+   - **`GMAIL_USER`** & **`GMAIL_APP_PASSWORD`** *(or `BREVO_API_KEY`)*: Free real email OTP & password reset sender (no custom domain needed — see Step 3B below)
+   - **`GOOGLE_CLIENT_ID`** & **`GOOGLE_CLIENT_SECRET`**: Optional free Google Sign-In OAuth keys (see Step 3B below)
 5. Click **Apply** and wait ~2–4 minutes for Render to build the Docker image and show **Live** in green.
 6. Click your live URL at the top of the Render service page (e.g., `https://turfgrid-arena-system.onrender.com`).
+
+---
+
+## Step 3B — Enable Real Free Email OTP & Continue with Google (~2 Min Setup)
+
+### Option 1: Free Email OTP & Password Reset via Gmail App Password ($0, No Domain Needed)
+1. Sign in to any Google / Gmail account and enable **2-Step Verification** at [myaccount.google.com/security](https://myaccount.google.com/security).
+2. Open **App Passwords** (`myaccount.google.com/apppasswords`), create a key named `TurfGrid`, and copy the 16-character password.
+3. In Render → **Environment**, set:
+   - `GMAIL_USER` = `yourname@gmail.com`
+   - `GMAIL_APP_PASSWORD` = `<your-16-char-app-password>`
+
+*(Alternatively, create a free [Brevo](https://www.brevo.com) account for 300 emails/day free and set `BREVO_API_KEY` + `BREVO_SENDER_EMAIL`.)*
+
+### Option 2: Free "Continue with Google" OAuth 2.0 Sign-In ($0)
+1. Go to [Google Cloud Console](https://console.cloud.google.com) → **APIs & Services → Credentials → Create Credentials → OAuth client ID** (Web application).
+2. Add **Authorized redirect URI**:
+   - Local test: `http://127.0.0.1:8787/api/v1/auth/google/callback`
+   - Live Render: `https://<your-app>.onrender.com/api/v1/auth/google/callback`
+3. Copy the Client ID & Secret into Render → **Environment**:
+   - `GOOGLE_CLIENT_ID` = `<your-client-id>`
+   - `GOOGLE_CLIENT_SECRET` = `<your-client-secret>`
+   - `APP_BASE_URL` = `https://<your-app>.onrender.com`
+4. TurfGrid automatically enables the **"Continue with Google"** button inside the Sign In / Create Account modal!
 
 ---
 

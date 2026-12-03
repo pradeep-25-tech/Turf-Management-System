@@ -899,6 +899,47 @@
   background: var(--bg-elevated);
 }
 
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.google-oauth-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.6rem;
+  min-height: 44px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-medium);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+
+.google-oauth-btn:hover {
+  background: var(--bg-surface);
+  border-color: var(--border-strong);
+}
+
 .strength-bars {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -949,13 +990,15 @@
   position: relative;
 }
 
-.notif-bell-btn {
+.notif-bell-btn,
+.theme-toggle-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 36px;
   height: 36px;
+  padding: 0;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -963,7 +1006,8 @@
   cursor: pointer;
 }
 
-.notif-bell-btn:hover {
+.notif-bell-btn:hover,
+.theme-toggle-btn:hover {
   background: var(--bg-elevated);
   border-color: var(--border-medium);
 }

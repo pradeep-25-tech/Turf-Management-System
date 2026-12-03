@@ -24,9 +24,6 @@
     if (pathPart.startsWith('/bookings')) {
       return { name: 'bookings', path: '/bookings', params: {}, query };
     }
-    if (pathPart.startsWith('/matches')) {
-      return { name: 'matches', path: '/matches', params: {}, query };
-    }
     if (pathPart.startsWith('/profile')) {
       return { name: 'profile', path: '/profile', params: {}, query };
     }
@@ -47,6 +44,10 @@
     if (!appRoot) return;
 
     const route = parseRoute(window.location.hash);
+    if (route.query && route.query.auth_error) {
+      dom.showToast(route.query.auth_error, 'error');
+      window.history.replaceState(null, '', '#/');
+    }
     const currentUser = store.getState().currentUser;
 
     // Open minimal login popup over the active/explore backdrop for protected routes or #/auth
@@ -113,8 +114,6 @@
         await views.detail.renderDetailView(appRoot, route.params.id);
       } else if (route.name === 'bookings') {
         await views.bookings.renderBookingsView(appRoot);
-      } else if (route.name === 'matches') {
-        await views.matches.renderMatchesView(appRoot);
       } else if (route.name === 'profile') {
         await views.profile.renderProfileView(appRoot, route.query);
       } else if (route.name === 'owner') {
@@ -189,10 +188,10 @@
     if (root.TurfGrid.realtime && root.TurfGrid.config?.getActiveMode() === 'api') {
       root.TurfGrid.realtime.connect();
       root.TurfGrid.realtime.subscribe((eventName) => {
-        if (eventName === 'slots:changed' || eventName === 'matches:changed') {
+        if (eventName === 'slots:changed') {
           store.bumpRevision();
           const activeRoute = store.getState().route?.name;
-          if (activeRoute === 'explore' || activeRoute === 'detail' || activeRoute === 'matches' || activeRoute === 'owner' || activeRoute === 'admin') {
+          if (activeRoute === 'explore' || activeRoute === 'detail' || activeRoute === 'owner' || activeRoute === 'admin') {
             renderCurrentRoute(true);
           }
         }
@@ -220,6 +219,44 @@
     });
 
     renderCurrentRoute(false);
+
+    const termsBtn = document.getElementById('footer-terms-btn');
+    if (termsBtn) {
+      termsBtn.addEventListener('click', () => {
+        dom.openModal({
+          title: 'Terms of Play & Cancellation Policy',
+          subtitle: 'TurfGrid Arena Booking Guidelines',
+          compact: true,
+          contentHtml: `
+            <div style="display:grid; gap:0.85rem; font-size:0.9rem; color:var(--text-secondary); line-height:1.6;">
+              <p><strong style="color:var(--text-primary);">1. Slot Reservations &amp; Check-In:</strong> Arrive 10 minutes before kickoff with your QR Booking Pass. Slots start and end strictly at the reserved clock window.</p>
+              <p><strong style="color:var(--text-primary);">2. Cancellation &amp; Refunds:</strong> Customer cancellations at least 6 hours before the slot receive a full wallet or gateway refund depending on payment mode. Later cancellations may forfeit peak-hour fees per arena rules.</p>
+              <p><strong style="color:var(--text-primary);">3. Arena Conduct &amp; Gear:</strong> Non-marking turf shoes or studs matching the arena surface are mandatory. Owners may refuse unsafe play without refund.</p>
+              <p><strong style="color:var(--text-primary);">4. Support Escalation:</strong> Disputes regarding lighting, surface availability, or payment capture can be raised directly from <em>My Bookings &rarr; Raise Support Ticket</em>.</p>
+            </div>
+          `,
+        });
+      });
+    }
+
+    const privacyBtn = document.getElementById('footer-privacy-btn');
+    if (privacyBtn) {
+      privacyBtn.addEventListener('click', () => {
+        dom.openModal({
+          title: 'Privacy & Data Security Policy',
+          subtitle: 'How TurfGrid Handles Account & Session Data',
+          compact: true,
+          contentHtml: `
+            <div style="display:grid; gap:0.85rem; font-size:0.9rem; color:var(--text-secondary); line-height:1.6;">
+              <p><strong style="color:var(--text-primary);">1. Credentials &amp; Sessions:</strong> Passwords are salted and hashed with PBKDF2-SHA512. Active login sessions are stored with revocable HttpOnly session tokens and can be revoked individually from your Profile.</p>
+              <p><strong style="color:var(--text-primary);">2. Email &amp; OAuth Data:</strong> Account emails, verification OTP hashes, and optional Google profile identifiers are used solely for authentication, booking receipts, and support resolution.</p>
+              <p><strong style="color:var(--text-primary);">3. Payments &amp; Media:</strong> Online checkout is processed by Razorpay when enabled; TurfGrid never stores raw card numbers or UPI PINs.</p>
+              <p><strong style="color:var(--text-primary);">4. Account Requests:</strong> Email or account changes can be managed in <em>Profile</em> or escalated via our support ticket workflow.</p>
+            </div>
+          `,
+        });
+      });
+    }
 
     if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});

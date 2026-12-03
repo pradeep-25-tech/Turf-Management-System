@@ -119,6 +119,8 @@
       return !customAdapter && cfg && cfg.getActiveMode() === 'api';
     }
 
+    let cachedProviders = null;
+
     async function authFetch(method, path, body) {
       const cfg = root.TurfGrid && root.TurfGrid.config;
       const base = cfg ? cfg.getApiBaseUrl() : '';
@@ -129,6 +131,7 @@
       const res = await fetch(`${base}${path}`, {
         method,
         headers,
+        credentials: 'same-origin',
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       let data = {};
@@ -148,10 +151,27 @@
         return readJwtToken();
       },
 
+      async getProviders(forceRefresh = false) {
+        if (!isRemoteAuthMode()) {
+          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'local', demoVipToggleEnabled: true };
+        }
+        if (cachedProviders && !forceRefresh) return cachedProviders;
+        try {
+          cachedProviders = await authFetch('GET', '/api/v1/auth/providers');
+          return cachedProviders;
+        } catch (_err) {
+          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'none', demoVipToggleEnabled: false };
+        }
+      },
+
+      getGoogleSignInUrl(redirectHash = '#/') {
+        const cfg = root.TurfGrid && root.TurfGrid.config;
+        const base = cfg ? cfg.getApiBaseUrl() : '';
+        return `${base}/api/v1/auth/google?redirect=${encodeURIComponent(redirectHash || '#/')}`;
+      },
+
       async getSessionUser() {
         if (isRemoteAuthMode()) {
-          const token = readJwtToken();
-          if (!token) return null;
           try {
             const res = await authFetch('GET', '/api/v1/auth/me');
             return sanitizeUser(res.user);
@@ -186,6 +206,7 @@
           const res = await authFetch('POST', '/api/v1/auth/login', {
             email: cleanEmail,
             password: cleanPassword,
+            rememberMe,
           });
           writeJwtToken(res.token, rememberMe);
           return sanitizeUser(res.user);
@@ -268,9 +289,17 @@
             businessName: cleanBizName,
             businessCity: cleanBizCity,
             licenseNumber: cleanLicense,
+            rememberMe,
           });
           writeJwtToken(res.token, rememberMe);
-          return sanitizeUser(res.user);
+          const created = sanitizeUser(res.user);
+          if (created) {
+            created._verificationMeta = {
+              verificationSent: Boolean(res.verificationSent),
+              devPreviewCode: res.devPreviewCode || '',
+            };
+          }
+          return created;
         }
 
         const db = await adapter.fetchSnapshot();
@@ -440,7 +469,50 @@
         return true;
       },
 
+      async sendEmailVerification() {
+        if (!isRemoteAuthMode()) {
+          return { ok: true, sent: false, devPreviewCode: '123456' };
+        }
+        return authFetch('POST', '/api/v1/auth/verify-email/send', {});
+      },
+
+      async confirmEmailVerification(code) {
+        if (!isRemoteAuthMode()) {
+          const session = readStoredSession();
+          if (!session) throw new Error('Sign in required.');
+          const db = await adapter.fetchSnapshot();
+          const u = (db.users || []).find((x) => x.id === session.userId);
+          if (!u) throw new Error('Account not found.');
+          u.emailVerified = true;
+          await adapter.saveSnapshot(db);
+          return { ok: true, user: sanitizeUser(u) };
+        }
+        const res = await authFetch('POST', '/api/v1/auth/verify-email/confirm', { code: String(code || '').trim() });
+        return { ok: true, user: sanitizeUser(res.user) };
+      },
+
+      async listSessions() {
+        if (!isRemoteAuthMode()) return [];
+        const res = await authFetch('GET', '/api/v1/auth/sessions');
+        return res.sessions || [];
+      },
+
+      async logoutAllDevices() {
+        if (isRemoteAuthMode()) {
+          await authFetch('POST', '/api/v1/auth/logout-all', {});
+        }
+        clearStoredSession();
+        return true;
+      },
+
       async signOut() {
+        if (isRemoteAuthMode()) {
+          try {
+            await authFetch('POST', '/api/v1/auth/logout', {});
+          } catch (_err) {
+            // ignore network errors on sign out
+          }
+        }
         clearStoredSession();
       },
     };
