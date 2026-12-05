@@ -1094,3 +1094,201 @@ test('pricing.calculateCancellationRefund computes policy tiers cleanly and loca
   assert.ok(cancelled.refundAmount > 0);
   assert.match(cancelled.refundId, /^ref_local_/);
 });
+
+test('detectBackendConnection uses 15000ms wake timeout, retries once, and preserves api mode on http/https', async () => {
+  const { detectBackendConnection } = require('../js/app.js');
+
+  function makeMockConfig() {
+    let active = 'api';
+    return {
+      resolveInitialMode: () => 'api',
+      getApiBaseUrl: () => '',
+      setActiveMode: (m) => {
+        active = m;
+        return active;
+      },
+      getActiveMode: () => active,
+      getModeLabel: () => (active === 'api' ? 'Cloud SQLite Live' : 'Offline Mode'),
+    };
+  }
+
+  // 1. Verifies default timeout is 15000ms and clears timer on fast 200 OK
+  const cfg1 = makeMockConfig();
+  const observedTimeouts = [];
+  const res1 = await detectBackendConnection({
+    config: cfg1,
+    location: { protocol: 'https:' },
+    fetchImpl: async () => ({ ok: true, status: 200 }),
+    setTimeoutFn: (fn, ms) => {
+      observedTimeouts.push(ms);
+      return setTimeout(fn, ms);
+    },
+    clearTimeoutFn: (id) => clearTimeout(id),
+  });
+  assert.equal(observedTimeouts[0], 15000);
+  assert.equal(res1.reachable, true);
+  assert.equal(res1.mode, 'api');
+  assert.equal(res1.attempts, 1);
+
+  // 2. Retries after initial 503 wake response and recovers cleanly
+  const cfg2 = makeMockConfig();
+  let callCount = 0;
+  const res2 = await detectBackendConnection({
+    config: cfg2,
+    location: { protocol: 'https:' },
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      callCount += 1;
+      return callCount === 1 ? { ok: false, status: 503 } : { ok: true, status: 200 };
+    },
+  });
+  assert.equal(callCount, 2);
+  assert.equal(res2.reachable, true);
+  assert.equal(res2.attempts, 2);
+  assert.equal(res2.mode, 'api');
+
+  // 3. Keeps 'api' mode active on http/https even when all wake attempts fail (avoids empty localStorage users)
+  const cfg3 = makeMockConfig();
+  const res3 = await detectBackendConnection({
+    config: cfg3,
+    location: { protocol: 'https:' },
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      throw new Error('Cold start timeout');
+    },
+  });
+  assert.equal(res3.reachable, false);
+  assert.equal(res3.mode, 'api');
+  assert.equal(cfg3.getActiveMode(), 'api');
+
+  // 4. Falls back to 'local' outside http/https when server is absent
+  const cfg4 = makeMockConfig();
+  const res4 = await detectBackendConnection({
+    config: cfg4,
+    location: { protocol: 'file:' },
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      throw new Error('Offline');
+    },
+  });
+  assert.equal(res4.reachable, false);
+  assert.equal(res4.mode, 'local');
+  assert.equal(cfg4.getActiveMode(), 'local');
+});
+
+test('cloud-backup allows first upload on 404/not_found and blocks snapshot overwrite after upstream restore failure', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { TurfDb } = require('../server/db.js');
+  const cloudBackup = require('../server/cloud-backup.js');
+
+  const prevEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'turfgrid-backup-guard-'));
+  const openDbs = [];
+
+  try {
+    process.env.SUPABASE_URL = 'https://guard-test.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-guard-role-key';
+
+    // 1. Clean initial deploy (HTTP 404 and Supabase 400 Object not found) allows initial snapshot upload
+    const dbPathMissing = path.join(tmpDir, 'fresh-404.db');
+    const r404 = await cloudBackup.restoreDatabaseIfAvailable(dbPathMissing, {
+      fetchFn: async () => new Response('Not found', { status: 404 }),
+    });
+    assert.equal(r404.restored, false);
+    assert.equal(r404.overwriteBlocked, false);
+    assert.equal(r404.reason, 'not_found');
+    assert.equal(cloudBackup.isOverwriteProtected(dbPathMissing), false);
+
+    const r400NotFound = await cloudBackup.restoreDatabaseIfAvailable(dbPathMissing, {
+      fetchFn: async () =>
+        new Response(JSON.stringify({ statusCode: '404', error: 'not_found', message: 'Object not found' }), {
+          status: 400,
+        }),
+    });
+    assert.equal(r400NotFound.overwriteBlocked, false);
+    assert.equal(r400NotFound.reason, 'not_found');
+
+    const freshDb = new TurfDb(dbPathMissing);
+    openDbs.push(freshDb);
+    const postedCalls = [];
+    const allowScheduler = cloudBackup.createBackupScheduler(freshDb, {
+      fetchFn: async (url, init) => {
+        postedCalls.push({ url, method: init && init.method });
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+    });
+    assert.equal(allowScheduler.overwriteProtected, false);
+    const uploadedOk = await allowScheduler.uploadSnapshotNow();
+    assert.equal(uploadedOk, true);
+    assert.ok(postedCalls.some((c) => c.method === 'POST' && c.url.includes('/storage/v1/object/')));
+
+    // 2. Upstream 503 (or paused/unreachable Supabase) activates overwrite guard and blocks uploadSnapshotNow()
+    const dbPathUpstreamFail = path.join(tmpDir, 'upstream-503.db');
+    const r503 = await cloudBackup.restoreDatabaseIfAvailable(dbPathUpstreamFail, {
+      fetchFn: async () => new Response('Project paused or error', { status: 503 }),
+    });
+    assert.equal(r503.restored, false);
+    assert.equal(r503.overwriteBlocked, true);
+    assert.equal(r503.reason, 'upstream_http_503');
+    assert.equal(cloudBackup.isOverwriteProtected(dbPathUpstreamFail), true);
+
+    const seededAfterFailDb = new TurfDb(dbPathUpstreamFail);
+    openDbs.push(seededAfterFailDb);
+    let blockedUploadCalls = 0;
+    const guardedScheduler = cloudBackup.createBackupScheduler(seededAfterFailDb, {
+      fetchFn: async () => {
+        blockedUploadCalls += 1;
+        return new Response('{}', { status: 200 });
+      },
+    });
+    assert.equal(guardedScheduler.overwriteProtected, true);
+    const blockedResult = await guardedScheduler.uploadSnapshotNow();
+    assert.equal(blockedResult, false);
+    assert.equal(blockedUploadCalls, 0);
+
+    // 3. Network failure and truncated payload also activate overwrite guard; valid restore clears guard
+    const dbPathNet = path.join(tmpDir, 'net-fail.db');
+    const rNet = await cloudBackup.restoreDatabaseIfAvailable(dbPathNet, {
+      fetchFn: async () => {
+        throw new Error('ECONNRESET');
+      },
+    });
+    assert.equal(rNet.overwriteBlocked, true);
+    assert.equal(rNet.reason, 'network_error');
+
+    const rTrunc = await cloudBackup.restoreDatabaseIfAvailable(dbPathNet, {
+      fetchFn: async () => new Response(Buffer.alloc(128, 1), { status: 200 }),
+    });
+    assert.equal(rTrunc.overwriteBlocked, true);
+    assert.equal(rTrunc.reason, 'corrupt_snapshot');
+
+    const rRecover = await cloudBackup.restoreDatabaseIfAvailable(dbPathNet, {
+      fetchFn: async () => new Response(Buffer.alloc(2048, 7), { status: 200 }),
+    });
+    assert.equal(rRecover.restored, true);
+    assert.equal(rRecover.overwriteBlocked, false);
+    assert.equal(cloudBackup.isOverwriteProtected(dbPathNet), false);
+    assert.equal(fs.readFileSync(dbPathNet).length, 2048);
+
+    cloudBackup.clearRestoreGuard(dbPathUpstreamFail);
+    cloudBackup.clearRestoreGuard(dbPathNet);
+  } finally {
+    openDbs.forEach((d) => {
+      try {
+        d.db.close();
+      } catch (_err) {
+        // ignore
+      }
+    });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    for (const key of Object.keys(prevEnv)) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key];
+    }
+  }
+});

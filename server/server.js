@@ -16,7 +16,12 @@ const { TurfDb, mapTurfRow, mapBookingRow, mapUserRow, mapReviewRow } = require(
 const authSec = require('./auth.js');
 const mailer = require('./mailer.js');
 const { seedDatabaseIfEmpty, resetDatabase } = require('./seed.js');
-const { restoreDatabaseIfAvailable, createBackupScheduler, uploadMediaObject } = require('./cloud-backup.js');
+const {
+  restoreDatabaseIfAvailable,
+  createBackupScheduler,
+  uploadMediaObject,
+  pingSupabaseKeepAlive,
+} = require('./cloud-backup.js');
 
 if (require.main === module && typeof process.loadEnvFile === 'function') {
   const envFile = path.resolve(__dirname, '..', '.env');
@@ -55,7 +60,7 @@ function createTurfServer(options) {
   authSec.assertProductionAuthConfig();
   const turfDb = new TurfDb(opts.dbPath);
   seedDatabaseIfEmpty(turfDb, opts.refDate, opts);
-  const backupScheduler = createBackupScheduler(turfDb);
+  const backupScheduler = createBackupScheduler(turfDb, { fetchFn: opts.fetchImpl });
 
   const sseClients = new Set();
   const rateBuckets = new Map();
@@ -613,15 +618,41 @@ function createTurfServer(options) {
         ok: true,
         mode: 'cloud-sqlite',
         cloudBackupEnabled: backupScheduler.enabled,
+        cloudBackupOverwriteProtected: backupScheduler.overwriteProtected,
         razorpayConfigured: Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET),
         timestamp: new Date().toISOString(),
       };
       if (method === 'HEAD') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...getSecurityHeaders() });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', ...getSecurityHeaders(req) });
         res.end();
         return;
       }
       return sendJson(res, 200, payload);
+    }
+
+    if (pathname === '/api/v1/keepalive' && (method === 'GET' || method === 'HEAD')) {
+      if (!checkRateLimit(req, 'keepalive', 20)) {
+        return sendJson(res, 429, { error: 'Too many keepalive pings. Try again shortly.' });
+      }
+      const ping = await pingSupabaseKeepAlive({ fetchFn: opts.fetchImpl });
+      const statusCode = ping.configured && !ping.ok ? 503 : 200;
+      const payload = {
+        ok: statusCode === 200,
+        server: 'ok',
+        supabaseConfigured: Boolean(ping.configured),
+        supabaseAlive: Boolean(ping.ok),
+        skipped: Boolean(ping.skipped),
+        status: ping.status || statusCode,
+        ...(ping.error ? { error: ping.error } : {}),
+        ...(ping.message ? { message: ping.message } : {}),
+        timestamp: new Date().toISOString(),
+      };
+      if (method === 'HEAD') {
+        res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8', ...getSecurityHeaders(req) });
+        res.end();
+        return;
+      }
+      return sendJson(res, statusCode, payload);
     }
 
     const mediaMatch = pathname.match(/^\/api\/v1\/media\/([A-Za-z0-9_.-]+)$/);

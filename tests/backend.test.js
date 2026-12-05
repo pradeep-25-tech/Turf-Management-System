@@ -1242,3 +1242,80 @@ test('Automated Razorpay refunds on cancellation, webhook updates, and Supabase 
     }
   }
 });
+
+test('GET /api/v1/keepalive pings Supabase PostgREST cleanly and /api/v1/health reports overwrite guard state', async () => {
+  const prevEnv = {
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  };
+  let ctxNoSupa = null;
+  let ctxOkSupa = null;
+  let ctxFailSupa = null;
+
+  try {
+    // 1. Unconfigured local mode: returns 200 skipped:true and health includes cloudBackupOverwriteProtected
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    ctxNoSupa = await startTestServer();
+
+    const healthRes = await ctxNoSupa.apiFetch('GET', '/api/v1/health');
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.data.cloudBackupOverwriteProtected, false);
+
+    const localKeep = await ctxNoSupa.apiFetch('GET', '/api/v1/keepalive');
+    assert.equal(localKeep.status, 200);
+    assert.equal(localKeep.data.ok, true);
+    assert.equal(localKeep.data.supabaseConfigured, false);
+    assert.equal(localKeep.data.skipped, true);
+
+    const headKeep = await fetch(`${ctxNoSupa.baseUrl}/api/v1/keepalive`, { method: 'HEAD' });
+    assert.equal(headKeep.status, 200);
+    await ctxNoSupa.close();
+    ctxNoSupa = null;
+
+    // 2. Configured Supabase mode: pings GET ${SUPABASE_URL}/rest/v1/ with service key headers
+    process.env.SUPABASE_URL = 'https://keepalive-test.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'sb-keepalive-secret-key';
+    const seenKeepaliveRequests = [];
+    ctxOkSupa = await startTestServer({
+      fetchImpl: async (url, init) => {
+        seenKeepaliveRequests.push({
+          url: String(url),
+          method: init && init.method,
+          apikey: init && init.headers && init.headers.apikey,
+          auth: init && init.headers && init.headers.Authorization,
+        });
+        return new Response(JSON.stringify({ openapi: '3.0.0' }), { status: 200 });
+      },
+    });
+    const supaOkRes = await ctxOkSupa.apiFetch('GET', '/api/v1/keepalive');
+    assert.equal(supaOkRes.status, 200);
+    assert.equal(supaOkRes.data.ok, true);
+    assert.equal(supaOkRes.data.supabaseConfigured, true);
+    assert.equal(supaOkRes.data.supabaseAlive, true);
+    assert.equal(seenKeepaliveRequests.length, 1);
+    assert.equal(seenKeepaliveRequests[0].url, 'https://keepalive-test.supabase.co/rest/v1/');
+    assert.equal(seenKeepaliveRequests[0].apikey, 'sb-keepalive-secret-key');
+    assert.equal(seenKeepaliveRequests[0].auth, 'Bearer sb-keepalive-secret-key');
+    await ctxOkSupa.close();
+    ctxOkSupa = null;
+
+    // 3. Configured Supabase upstream failure / paused project: returns 503 alert
+    ctxFailSupa = await startTestServer({
+      fetchImpl: async () => new Response('Paused project', { status: 503 }),
+    });
+    const supaFailRes = await ctxFailSupa.apiFetch('GET', '/api/v1/keepalive');
+    assert.equal(supaFailRes.status, 503);
+    assert.equal(supaFailRes.data.ok, false);
+    assert.equal(supaFailRes.data.supabaseConfigured, true);
+    assert.equal(supaFailRes.data.supabaseAlive, false);
+  } finally {
+    if (ctxNoSupa) await ctxNoSupa.close();
+    if (ctxOkSupa) await ctxOkSupa.close();
+    if (ctxFailSupa) await ctxFailSupa.close();
+    for (const key of Object.keys(prevEnv)) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key];
+    }
+  }
+});

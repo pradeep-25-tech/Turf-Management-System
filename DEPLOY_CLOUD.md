@@ -70,14 +70,14 @@ All starter account names, emails, mobile numbers, passwords, and business detai
 
 ## Step 3B — Enable Real Free Email OTP & Continue with Google (~2 Min Setup)
 
-### Option 1: Free Email OTP & Password Reset via Gmail App Password ($0, No Domain Needed)
+### Option 1: Free Email OTP & Password Reset via Gmail App Password ($0, Recommended for 6+ Months)
 1. Sign in to any Google / Gmail account and enable **2-Step Verification** at [myaccount.google.com/security](https://myaccount.google.com/security).
 2. Open **App Passwords** (`myaccount.google.com/apppasswords`), create a key named `TurfGrid`, and copy the 16-character password.
 3. In Render → **Environment**, set:
    - `GMAIL_USER` = `yourname@gmail.com`
    - `GMAIL_APP_PASSWORD` = `<your-16-char-app-password>`
 
-*(Alternatively, create a free [Brevo](https://www.brevo.com) account for 300 emails/day free and set `BREVO_API_KEY` + `BREVO_SENDER_EMAIL`.)*
+> Recommended for zero-touch deployments: **Gmail SMTP** does not purge accounts for low seasonal email traffic, whereas free [Brevo](https://www.brevo.com) accounts risk inactivity suspension/deletion after ~4 months without sends (Brevo remains available via `BREVO_API_KEY` + `BREVO_SENDER_EMAIL`).
 
 ### Option 2: Free "Continue with Google" OAuth 2.0 Sign-In ($0)
 1. Go to [Google Cloud Console](https://console.cloud.google.com) → **APIs & Services → Credentials → Create Credentials → OAuth client ID** (Web application).
@@ -97,7 +97,7 @@ All starter account names, emails, mobile numbers, passwords, and business detai
 1. **Verify Backend Health & Persistence**:
    Open `https://<your-app>.onrender.com/api/v1/health` in your browser and confirm:
    - `"ok": true`
-   - `"cloudBackupEnabled": true` (if Supabase keys were added in Step 2)
+   - `"cloudBackupEnabled": true` and `"cloudBackupOverwriteProtected": false` (if Supabase keys were added in Step 2)
 2. **Lock Strict CORS (`ALLOWED_ORIGIN`)**:
    - In Render → your service → **Environment**, set `ALLOWED_ORIGIN` to your exact site origin without a trailing slash:
      `https://<your-app>.onrender.com`
@@ -107,17 +107,24 @@ All starter account names, emails, mobile numbers, passwords, and business detai
 4. **Verify All 3 Roles Live**:
    - **Customer**: Browse 7 sports on Explore, hold & confirm a booking, open the QR pass & **GST Invoice**, submit a verified review or support ticket.
    - **Website Admin**: Sign in using your `ADMIN_EMAIL` and `ADMIN_PASSWORD` from Step 3, open `#/admin` to verify Turf Owners, grant/revoke Black VIP memberships, manage Promos & Commission, and review Support Tickets.
-   - **Turf Owner**: Sign in as an approved Turf Owner, upload a compressed arena photo (persisted in SQLite `uploaded_media`), check Gate Check-In (`Cash`/`UPI`), and verify Net Payout totals.
+   - **Turf Owner**: Sign in as an approved Turf Owner, upload a compressed arena photo (stored in public Supabase Storage bucket `turfgrid-media`, with automatic SQLite `uploaded_media` fallback locally), check Gate Check-In (`Cash`/`UPI`), and verify Net Payout totals.
 
 ---
 
-## Step 5 — Keep the Free Server Fast (Eliminate Cold-Start Sleep)
+## Step 5 — 6-Month Zero-Touch Reliability (Keep Render & Supabase Active Free)
 
-Render Free spins down containers after 15 minutes with zero traffic (causing a ~20–30 second wake delay for the next visitor).
+1. **Eliminate Render Cold-Start Sleep (UptimeRobot — Every 5 Minutes)**:
+   - Create a free monitor on [UptimeRobot](https://uptimerobot.com) ($0 plan, 50 monitors free).
+   - Add Monitor → **HTTP(s)** → URL: `https://<your-app>.onrender.com/api/v1/health` → Interval: **Every 5 minutes**.
+   - Even if Render sleeps momentarily, TurfGrid's frontend health probe waits `15s` with an automatic retry and keeps `'api'` mode active over HTTPS rather than dropping visitors into empty offline storage.
 
-1. Create a free monitor on [UptimeRobot](https://uptimerobot.com) ($0 plan, 50 monitors free).
-2. Add Monitor → **HTTP(s)** → URL: `https://<your-app>.onrender.com/api/v1/health` → Interval: **Every 5 minutes**.
-3. Your TurfGrid site now stays warm and instant 24/7.
+2. **Prevent Supabase 7-Day PostgreSQL Auto-Pause (`cron-job.org` — Every 3 Days)**:
+   - Supabase Free pauses inactive projects after 7 days without database activity (which would pause both `turfgrid.db` snapshot backups and `turfgrid-media` image uploads; TurfGrid also blocks backup overwrites automatically if a restore ever fails upstream).
+   - Create a free account at [cron-job.org](https://cron-job.org) and add a Cronjob:
+     - **URL**: `https://<your-app>.onrender.com/api/v1/keepalive`
+     - **Method**: `GET`
+     - **Execution schedule**: **Every 3 days** (e.g., custom cron `0 9 */3 * *`)
+   - `/api/v1/keepalive` runs a lightweight authenticated `GET ${SUPABASE_URL}/rest/v1/` PostgREST ping whenever Supabase credentials are configured, keeping Supabase PostgreSQL active across 6+ months with zero manual logins (use **Gmail SMTP** from Step 3B rather than Brevo so email OTPs also avoid 4-month inactivity closure).
 
 ---
 

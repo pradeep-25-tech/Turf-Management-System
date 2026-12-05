@@ -4,7 +4,8 @@
 (function (root) {
   'use strict';
 
-  const { store, dom, auth, components, views } = root.TurfGrid;
+  const turfGrid = (root.TurfGrid = root.TurfGrid || {});
+  const { store, dom, auth, components, views } = turfGrid;
 
   function parseRoute(hash) {
     const raw = String(hash || '#/').replace(/^#/, '') || '/';
@@ -144,33 +145,76 @@
     }
   }
 
-  async function detectBackendConnection() {
-    const cfg = root.TurfGrid.config;
-    if (!cfg) return;
+  async function detectBackendConnection(options) {
+    const opts = options || {};
+    const cfg = opts.config || (root.TurfGrid && root.TurfGrid.config);
+    if (!cfg) return { mode: 'local', reachable: false, attempts: 0 };
+
+    const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch : null);
+    const loc = opts.location || root.location;
+    const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 15000;
+    const maxAttempts = Number(opts.maxAttempts) >= 1 ? Number(opts.maxAttempts) : 2;
+    const retryDelayMs = opts.retryDelayMs !== undefined ? Number(opts.retryDelayMs) : 1200;
+    const setTimer =
+      opts.setTimeoutFn ||
+      ((fn, ms) => (typeof root.setTimeout === 'function' ? root.setTimeout(fn, ms) : setTimeout(fn, ms)));
+    const clearTimer =
+      opts.clearTimeoutFn ||
+      ((id) => (typeof root.clearTimeout === 'function' ? root.clearTimeout(id) : clearTimeout(id)));
+
+    let reachable = false;
+    let attempts = 0;
+
     if (cfg.resolveInitialMode() === 'api') {
       const base = cfg.getApiBaseUrl();
-      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      const timer = ctrl ? window.setTimeout(() => ctrl.abort(), 1400) : null;
-      try {
-        const res = await fetch(`${base}/api/v1/health`, {
-          method: 'GET',
-          signal: ctrl ? ctrl.signal : undefined,
-        });
-        if (res.ok) {
-          cfg.setActiveMode('api');
-        } else {
-          cfg.setActiveMode('local');
+      if (fetchFn) {
+        for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+          attempts = attempt;
+          const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const timer = ctrl ? setTimer(() => ctrl.abort(), timeoutMs) : null;
+          try {
+            const res = await fetchFn(`${base}/api/v1/health`, {
+              method: 'GET',
+              cache: 'no-store',
+              signal: ctrl ? ctrl.signal : undefined,
+            });
+            if (res && res.ok) {
+              reachable = true;
+              break;
+            }
+          } catch (_err) {
+            // Transient Render cold-start wake timeout or 502/503 gateway error; retry before falling back
+          } finally {
+            if (timer) clearTimer(timer);
+          }
+          if (!reachable && attempt < maxAttempts && retryDelayMs > 0) {
+            await new Promise((resolve) => setTimer(resolve, retryDelayMs));
+          }
         }
-      } catch (_err) {
+      }
+
+      const protocol = String((loc && loc.protocol) || '').toLowerCase();
+      const isHostedHttp = protocol === 'http:' || protocol === 'https:';
+      if (reachable || isHostedHttp) {
+        cfg.setActiveMode('api');
+      } else {
         cfg.setActiveMode('local');
-      } finally {
-        if (timer) window.clearTimeout(timer);
       }
     }
-    const pill = document.getElementById('footer-connection-pill');
-    if (pill) {
-      pill.textContent = cfg.getModeLabel();
+
+    if (typeof document !== 'undefined') {
+      const pill = document.getElementById('footer-connection-pill');
+      if (pill) {
+        pill.textContent =
+          cfg.getActiveMode() === 'api' && !reachable ? 'Cloud SQLite Waking...' : cfg.getModeLabel();
+      }
     }
+
+    return {
+      mode: cfg.getActiveMode(),
+      reachable,
+      attempts,
+    };
   }
 
   async function bootstrap() {
@@ -188,6 +232,12 @@
     if (root.TurfGrid.realtime && root.TurfGrid.config?.getActiveMode() === 'api') {
       root.TurfGrid.realtime.connect();
       root.TurfGrid.realtime.subscribe((eventName) => {
+        if (eventName === 'connected') {
+          const pill = typeof document !== 'undefined' ? document.getElementById('footer-connection-pill') : null;
+          if (pill && root.TurfGrid.config) {
+            pill.textContent = root.TurfGrid.config.getModeLabel();
+          }
+        }
         if (eventName === 'slots:changed') {
           store.bumpRevision();
           const activeRoute = store.getState().route?.name;
@@ -263,9 +313,17 @@
     }
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', bootstrap);
-  } else {
-    bootstrap();
+  turfGrid.detectBackendConnection = detectBackendConnection;
+
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', bootstrap);
+    } else {
+      bootstrap();
+    }
   }
-})(window);
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { detectBackendConnection };
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
