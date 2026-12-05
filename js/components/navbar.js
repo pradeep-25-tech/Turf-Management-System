@@ -18,8 +18,6 @@
     const isCustomer = !user || user.role === 'customer' || user.role === 'player';
     const routeName = state.route.name;
     const isDark = state.theme === 'dark';
-    const providers = typeof auth.getProviders === 'function' ? await auth.getProviders() : { demoVipToggleEnabled: false };
-    const allowVipToggle = Boolean(providers && providers.demoVipToggleEnabled);
 
     let upcomingCount = 0;
     let savedCount = 0;
@@ -93,18 +91,7 @@
         </nav>
 
         <div class="nav-actions">
-          ${isCustomer && allowVipToggle ? `
-            <button
-              type="button"
-              class="vip-pill-btn ${state.vipMember ? 'is-active' : ''}"
-              id="vip-toggle-btn"
-              aria-pressed="${state.vipMember ? 'true' : 'false'}"
-              title="Toggle TurfGrid Black VIP Membership (12% off slot rates)"
-            >
-              ${icons.ui('crown', 14)}
-              <span>${state.vipMember ? 'Black VIP -12%' : 'Black VIP'}</span>
-            </button>
-          ` : isCustomer && state.vipMember ? `
+          ${isCustomer && state.vipMember ? `
             <span class="badge badge-gold">${icons.ui('crown', 12)} Black VIP -12%</span>
           ` : ''}
 
@@ -251,18 +238,6 @@
     if (mobileSignInBtn) {
       mobileSignInBtn.addEventListener('click', () => {
         root.TurfGrid.components.authModal.openAuthModal();
-      });
-    }
-
-    const vipBtn = headerEl.querySelector('#vip-toggle-btn');
-    if (vipBtn) {
-      vipBtn.addEventListener('click', async () => {
-        if (user && (user.role === 'customer' || user.role === 'player')) {
-          const updated = await auth.updateProfile(user.id, { vipMember: !state.vipMember });
-          store.setCurrentUser(updated);
-        } else {
-          store.toggleVipMember();
-        }
       });
     }
 

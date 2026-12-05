@@ -41,10 +41,6 @@
       );
       if (galleryIndex >= galleryImages.length) galleryIndex = 0;
       const activePhoto = galleryImages[galleryIndex] || turf.image;
-      const providers = root.TurfGrid.auth && typeof root.TurfGrid.auth.getProviders === 'function'
-        ? await root.TurfGrid.auth.getProviders()
-        : { demoVipToggleEnabled: false };
-      const allowVipToggle = Boolean(providers && providers.demoVipToggleEnabled);
       const addonCatList = (categories && categories.addonCategories) || seed.createDefaultCategories().addonCategories;
       const addonCatMap = new Map(addonCatList.map((c) => [c.id, c.name]));
 
@@ -260,12 +256,7 @@
                     ${dom.escapeHtml(format.formatDateHuman(selectedDate))} · Instant QR Pass
                   </p>
                 </div>
-                ${allowVipToggle ? `
-                  <button type="button" class="vip-pill-btn ${state.vipMember ? 'is-active' : ''}" id="sidebar-vip-toggle">
-                    ${icons.ui('crown', 13)}
-                    <span>${state.vipMember ? 'VIP -12%' : 'Unlock -12%'}</span>
-                  </button>
-                ` : state.vipMember ? `
+                ${state.vipMember ? `
                   <span class="badge badge-gold">${icons.ui('crown', 12)} VIP -12% Applied</span>
                 ` : ''}
               </div>
@@ -517,18 +508,6 @@
           loadAndRender();
         });
       }
-
-      rootEl.querySelector('#sidebar-vip-toggle')?.addEventListener('click', async () => {
-        const user = store.getState().currentUser;
-        if (user && (user.role === 'customer' || user.role === 'player')) {
-          const updated = await root.TurfGrid.auth.updateProfile(user.id, {
-            vipMember: !store.getState().vipMember,
-          });
-          store.setCurrentUser(updated);
-        } else {
-          store.toggleVipMember();
-        }
-      });
 
       rootEl.querySelectorAll('[data-series-weeks]').forEach((btn) => {
         btn.addEventListener('click', () => {

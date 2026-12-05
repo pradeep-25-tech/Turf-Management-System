@@ -3,7 +3,7 @@
  * Supports three execution modes transparently:
  *  - 'api':      Node 24 SQLite + SSE backend (/api/v1/*)
  *  - 'supabase': Hosted Supabase PostgREST + Auth free-tier cloud
- *  - 'local':    Offline browser localStorage demo engine (works over file://)
+ *  - 'local':    Offline browser localStorage engine (works over file://)
  */
 (function (root) {
   'use strict';
@@ -72,7 +72,7 @@
       var m = modeOverride || activeMode;
       if (m === 'api') return 'Cloud SQLite Live';
       if (m === 'supabase') return 'Supabase Cloud';
-      return 'Offline Local Mode';
+      return 'Offline Mode';
     }
   };
 

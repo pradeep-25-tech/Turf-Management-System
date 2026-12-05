@@ -45,7 +45,7 @@ services:
         sync: false
       - key: APP_BASE_URL
         sync: false
-      - key: KEEP_DEMO_PASSWORDS
+      - key: KEEP_STARTER_PASSWORDS
         value: "false"
-      - key: ALLOW_DEMO_VIP_TOGGLE
-        value: "false"
+      - key: SEED_ACCOUNTS_JSON
+        sync: false

@@ -82,6 +82,17 @@
   }
 
   /**
+   * Compact short date label (e.g. "27 Nov" or "Today, 27 Nov").
+   */
+  function formatDateShort(isoDate, refDate) {
+    const today = getTodayIso(refDate);
+    const dt = parseIsoDateLocal(isoDate);
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    if (isoDate === today) return `Today, ${dt.getDate()} ${months[dt.getMonth()]}`;
+    return `${dt.getDate()} ${months[dt.getMonth()]}`;
+  }
+
+  /**
    * Formats an integer 24-hour index (e.g. 19 -> "07:00 PM").
    */
   function formatHourLabel(hour) {
@@ -202,6 +213,7 @@
     addDaysIso,
     getNextNDates,
     formatDateHuman,
+    formatDateShort,
     formatHourLabel,
     formatHourRange,
     formatHoursSummary,

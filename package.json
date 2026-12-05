@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server/server.js",
+    "sync-accounts": "node server/sync-accounts.js",
     "test": "node --test tests/unit.test.js tests/backend.test.js",
     "check": "node --check server/server.js"
   }

@@ -10,10 +10,104 @@ const http = require('node:http');
 
 const format = require('../js/utils/format.js');
 const { createTurfServer } = require('../server/server.js');
+const { syncStarterAccounts } = require('../server/seed.js');
+
+const TEST_ACCOUNTS = [
+  {
+    id: 'user-player-aarav',
+    name: 'Aarav Mehta',
+    email: 'aarav@turfgrid.in',
+    phone: '9876543210',
+    password: 'Player@123',
+    role: 'customer',
+    vipMember: false,
+    favoriteSport: 'Football',
+    accountStatus: 'active',
+    verificationStatus: 'none',
+  },
+  {
+    id: 'user-vip-meera',
+    name: 'Meera Joshi',
+    email: 'meera.vip@turfgrid.in',
+    phone: '9764112200',
+    password: 'Vip@1234',
+    role: 'customer',
+    vipMember: true,
+    favoriteSport: 'Badminton',
+    accountStatus: 'active',
+    verificationStatus: 'none',
+  },
+  {
+    id: 'user-owner-vikram',
+    name: 'Vikramaditya Singh',
+    email: 'owner@turfgrid.in',
+    phone: '9800011122',
+    password: 'Owner@123',
+    role: 'owner',
+    vipMember: false,
+    favoriteSport: 'Football',
+    accountStatus: 'active',
+    verificationStatus: 'verified',
+    businessName: 'Apex Sports Ventures',
+    businessCity: 'Bengaluru',
+    licenseNumber: 'KA-TURF-2026-8841',
+  },
+  {
+    id: 'user-owner-ananya',
+    name: 'Neha Deshmukh',
+    email: 'neha.owner@turfgrid.in',
+    phone: '9811122334',
+    password: 'Owner@123',
+    role: 'owner',
+    vipMember: false,
+    favoriteSport: 'Badminton',
+    accountStatus: 'active',
+    verificationStatus: 'verified',
+    businessName: 'Deccan Athletic Collective',
+    businessCity: 'Hyderabad',
+    licenseNumber: 'TS-SPORT-2026-4410',
+  },
+  {
+    id: 'user-owner-kabir',
+    name: 'Kabir Malhotra',
+    email: 'kabir.pending@turfgrid.in',
+    phone: '9833344556',
+    password: 'Owner@123',
+    role: 'owner',
+    vipMember: false,
+    favoriteSport: 'Kabaddi',
+    accountStatus: 'active',
+    verificationStatus: 'pending',
+    businessName: 'Metro Arena Partners',
+    businessCity: 'Mumbai',
+    licenseNumber: 'MH-CLUB-2026-9912',
+  },
+  {
+    id: 'user-admin-platform',
+    name: 'Siddharth Rao (Platform Admin)',
+    email: 'admin@turfgrid.in',
+    phone: '9900099000',
+    password: 'Admin@123',
+    role: 'admin',
+    vipMember: false,
+    favoriteSport: 'Football',
+    accountStatus: 'active',
+    verificationStatus: 'verified',
+    businessName: 'TurfGrid Platform Operations',
+    businessCity: 'Bengaluru',
+    licenseNumber: 'PLATFORM-ROOT',
+  },
+];
 
 async function startTestServer(opts) {
   const refNow = new Date();
-  const { server, turfDb } = createTurfServer({ dbPath: ':memory:', refDate: refNow, ...(opts || {}) });
+  const optionsObj = opts || {};
+  const { server, turfDb } = createTurfServer({
+    dbPath: ':memory:',
+    refDate: refNow,
+    accountsConfig: optionsObj.accountsConfig !== undefined ? optionsObj.accountsConfig : TEST_ACCOUNTS,
+    ...optionsObj,
+  });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const addr = server.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
@@ -562,7 +656,7 @@ test('Production Hardening: static allowlist blocks sensitive files, HEAD /healt
   const adminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', { email: 'admin@turfgrid.in', password: 'Admin@123' }, null, { 'x-forwarded-for': '198.51.100.1' });
   assert.equal(adminLogin.status, 200);
   const ov = await ctx.apiFetch('GET', '/api/v1/admin/overview', undefined, adminLogin.data.token);
-  assert.equal(ov.data.allowDemoReset, false);
+  assert.equal('allowDemoReset' in ov.data, false);
   const blockedReset = await ctx.apiFetch('POST', '/api/v1/admin/reset', {}, adminLogin.data.token);
   assert.equal(blockedReset.status, 403);
 
@@ -636,7 +730,7 @@ test('End-to-End Real Auth: Email OTP verification, account lockout, HttpOnly re
   process.env.GOOGLE_CLIENT_ID = 'test-google-client-id';
   process.env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret';
 
-  const ctx = await startTestServer({ rateLimitMax: 25 });
+  const ctx = await startTestServer({ rateLimitMax: 25, exposeDevOtp: true });
   t.after(() => {
     if (prevGid === undefined) delete process.env.GOOGLE_CLIENT_ID;
     else process.env.GOOGLE_CLIENT_ID = prevGid;
@@ -760,9 +854,14 @@ test('End-to-End Real Auth: Email OTP verification, account lockout, HttpOnly re
   assert.equal(loginAfterReset.status, 200);
 });
 
-test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin check, and Admin-only VIP governance', async (t) => {
-  const ctx = await startTestServer({ allowDemoVipToggle: false });
+test('Production hardening: CSP headers, favicon/robots, guest session check, CSRF guard, no demo toggles, and Admin-only VIP governance', async (t) => {
+  const ctx = await startTestServer();
   t.after(() => ctx.close());
+
+  const guestSes = await ctx.apiFetch('GET', '/api/v1/auth/session');
+  assert.equal(guestSes.status, 200);
+  assert.equal(guestSes.data.authenticated, false);
+  assert.equal(guestSes.data.user, null);
 
   const healthRes = await fetch(`${ctx.baseUrl}/api/v1/health`);
   assert.equal(healthRes.status, 200);
@@ -779,7 +878,7 @@ test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin chec
 
   const providersRes = await ctx.apiFetch('GET', '/api/v1/auth/providers');
   assert.equal(providersRes.status, 200);
-  assert.equal(providersRes.data.demoVipToggleEnabled, false);
+  assert.equal('demoVipToggleEnabled' in providersRes.data, false);
 
   const reg = await ctx.apiFetch('POST', '/api/v1/auth/register', {
     name: 'Kabir Tester',
@@ -790,6 +889,7 @@ test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin chec
   });
   assert.equal(reg.status, 201);
   assert.equal(reg.data.user.vipMember, false);
+  assert.equal('devPreviewCode' in reg.data, false);
 
   const setCookie = reg.headers.get('set-cookie') || '';
   const cookiePair = setCookie.split(';')[0];
@@ -808,7 +908,7 @@ test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin chec
   );
   assert.equal(csrfBlocked.status, 403);
 
-  // Customer cannot self-promote to VIP when demoVipToggleEnabled is false
+  // Customer cannot self-promote to VIP in profile endpoint (VIP is strictly Admin-governed)
   const selfVipAttempt = await ctx.apiFetch(
     'PATCH',
     '/api/v1/auth/profile',
@@ -844,10 +944,11 @@ test('Production hardening: CSP headers, favicon/robots, cookie CSRF origin chec
   assert.equal(revokeRes.data.user.vipMember, false);
 });
 
-test('Production seeding randomizes sample customer/owner passwords unless KEEP_DEMO_PASSWORDS=true', async () => {
+test('Production seeding randomizes starter passwords without overrides & syncStarterAccounts updates modified credentials', async () => {
   const prevEnv = {
     NODE_ENV: process.env.NODE_ENV,
     JWT_SECRET: process.env.JWT_SECRET,
+    KEEP_STARTER_PASSWORDS: process.env.KEEP_STARTER_PASSWORDS,
     KEEP_DEMO_PASSWORDS: process.env.KEEP_DEMO_PASSWORDS,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
   };
@@ -856,26 +957,50 @@ test('Production seeding randomizes sample customer/owner passwords unless KEEP_
     process.env.NODE_ENV = 'production';
     process.env.JWT_SECRET = 'prod-test-strong-secret-0123456789abcdef';
     process.env.ADMIN_PASSWORD = 'ProdAdminStrongPassword99!';
+    delete process.env.KEEP_STARTER_PASSWORDS;
     delete process.env.KEEP_DEMO_PASSWORDS;
 
-    ctx = await startTestServer();
+    ctx = await startTestServer({ accountsConfig: null, ignoreLocalAccountsFile: true });
     const providersRes = await ctx.apiFetch('GET', '/api/v1/auth/providers');
     assert.equal(providersRes.status, 200);
-    assert.equal(providersRes.data.demoVipToggleEnabled, false);
+    assert.equal('demoVipToggleEnabled' in providersRes.data, false);
 
-    // Sample player must NOT log in with default dev password in production
+    // Fallback example customer must NOT log in with template placeholder password in production
     const badDemoLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
-      email: 'aarav@turfgrid.in',
-      password: 'Player@123',
+      email: 'player1@example.com',
+      password: 'ReplaceWithStrongPassword1',
     });
     assert.equal(badDemoLogin.status, 401);
 
     // Configured ADMIN_PASSWORD still works cleanly
     const prodAdminLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
-      email: 'admin@turfgrid.in',
+      email: 'admin@example.com',
       password: 'ProdAdminStrongPassword99!',
     });
     assert.equal(prodAdminLogin.status, 200);
+
+    // syncStarterAccounts updates modified account name, email & password cleanly
+    const updatedAccounts = TEST_ACCOUNTS.map((a) =>
+      a.id === 'user-player-aarav'
+        ? { ...a, name: 'Rohan Updated', email: 'rohan.new@turfgrid.in', password: 'CustomNewPass77!' }
+        : a
+    );
+    process.env.KEEP_STARTER_PASSWORDS = 'true';
+    const syncRes = syncStarterAccounts(ctx.turfDb, { accountsConfig: updatedAccounts });
+    assert.equal(syncRes.skippedUnchanged, false);
+
+    const oldLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'aarav@turfgrid.in',
+      password: 'Player@123',
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'rohan.new@turfgrid.in',
+      password: 'CustomNewPass77!',
+    });
+    assert.equal(newLogin.status, 200);
+    assert.equal(newLogin.data.user.name, 'Rohan Updated');
   } finally {
     if (ctx) await ctx.close();
     for (const key of Object.keys(prevEnv)) {

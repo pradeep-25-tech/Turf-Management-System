@@ -4,3 +4,4 @@ server/*.db-shm
 server/*.snapshot.tmp
 assets/uploads/
 .env
+demo-accounts.local.json

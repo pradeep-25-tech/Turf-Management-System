@@ -18,6 +18,17 @@ const mailer = require('./mailer.js');
 const { seedDatabaseIfEmpty, resetDatabase } = require('./seed.js');
 const { restoreDatabaseIfAvailable, createBackupScheduler } = require('./cloud-backup.js');
 
+if (require.main === module && typeof process.loadEnvFile === 'function') {
+  const envFile = path.resolve(__dirname, '..', '.env');
+  if (fs.existsSync(envFile)) {
+    try {
+      process.loadEnvFile(envFile);
+    } catch (err) {
+      console.warn(`[Env] Skipped .env load: ${err.message}`);
+    }
+  }
+}
+
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ALLOWED_ORIGIN = process.env.ALLOWED_ORIGIN || '*';
 const PUBLIC_ASSET_PREFIXES = ['/css/', '/js/', '/assets/'];
@@ -43,7 +54,7 @@ function createTurfServer(options) {
   const opts = options || {};
   authSec.assertProductionAuthConfig();
   const turfDb = new TurfDb(opts.dbPath);
-  seedDatabaseIfEmpty(turfDb, opts.refDate);
+  seedDatabaseIfEmpty(turfDb, opts.refDate, opts);
   const backupScheduler = createBackupScheduler(turfDb);
 
   const sseClients = new Set();
@@ -51,12 +62,7 @@ function createTurfServer(options) {
 
   function isAdminResetEnabled() {
     if (typeof opts.allowAdminReset === 'boolean') return opts.allowAdminReset;
-    return process.env.ALLOW_ADMIN_RESET === 'true' || process.env.NODE_ENV !== 'production';
-  }
-
-  function isDemoVipToggleEnabled() {
-    if (typeof opts.allowDemoVipToggle === 'boolean') return opts.allowDemoVipToggle;
-    return process.env.ALLOW_DEMO_VIP_TOGGLE === 'true' || process.env.NODE_ENV !== 'production';
+    return process.env.ALLOW_ADMIN_RESET === 'true';
   }
 
   function getSecurityHeaders(req) {
@@ -230,9 +236,10 @@ function createTurfServer(options) {
       name: userRow.name,
     });
     const isProdOrMailer = process.env.NODE_ENV === 'production' || mailer.isConfigured();
+    const exposeOtp = Boolean(opts.exposeDevOtp) && !isProdOrMailer;
     return {
       sent: Boolean(mailRes.sent || isProdOrMailer),
-      ...(isProdOrMailer ? {} : { devPreviewCode: code }),
+      ...(exposeOtp ? { devPreviewCode: code } : {}),
     };
   }
 
@@ -620,7 +627,6 @@ function createTurfServer(options) {
         googleEnabled: Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET),
         mailerConfigured: mailer.isConfigured(),
         mailerProvider: mailer.getProviderName(),
-        demoVipToggleEnabled: isDemoVipToggleEnabled(),
       });
     }
 
@@ -757,6 +763,10 @@ function createTurfServer(options) {
       } catch (_err) {
         return redirectWithError('Google authentication encountered a temporary error.');
       }
+    }
+
+    if (pathname === '/api/v1/auth/session' && method === 'GET') {
+      return sendJson(res, 200, { authenticated: Boolean(user), user: user || null });
     }
 
     if (pathname === '/api/v1/auth/me' && method === 'GET') {
@@ -982,11 +992,12 @@ function createTurfServer(options) {
         name: row.name,
       });
       const isProdOrMailer = process.env.NODE_ENV === 'production' || mailer.isConfigured();
+      const exposeOtp = Boolean(opts.exposeDevOtp) && !isProdOrMailer;
       return sendJson(res, 200, {
         email,
         sent: mailRes.sent || isProdOrMailer,
         message: 'A 6-digit verification code has been issued for your account.',
-        ...(isProdOrMailer ? {} : { resetToken: token }),
+        ...(exposeOtp ? { resetToken: token } : {}),
       });
     }
 
@@ -1028,23 +1039,13 @@ function createTurfServer(options) {
       const nextName = body.name !== undefined ? String(body.name).trim() : user.name;
       const nextPhone = body.phone !== undefined ? String(body.phone).replace(/\D/g, '') : user.phone;
       const nextSport = body.favoriteSport !== undefined ? String(body.favoriteSport) : user.favoriteSport;
-      const nextVip =
-        body.vipMember !== undefined &&
-        isDemoVipToggleEnabled() &&
-        (user.role === 'customer' || user.role === 'player')
-          ? body.vipMember
-            ? 1
-            : 0
-          : user.vipMember
-            ? 1
-            : 0;
 
       if (nextName.length < 2) return sendJson(res, 400, { error: 'Name must be at least 2 characters.' });
       if (nextPhone.length !== 10) return sendJson(res, 400, { error: 'Phone must be 10 digits.' });
 
       turfDb.db
-        .prepare('UPDATE users SET name = ?, phone = ?, favorite_sport = ?, vip_member = ? WHERE id = ?')
-        .run(nextName, nextPhone, nextSport, nextVip, user.id);
+        .prepare('UPDATE users SET name = ?, phone = ?, favorite_sport = ? WHERE id = ?')
+        .run(nextName, nextPhone, nextSport, user.id);
       const updated = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(user.id), false);
       return sendJson(res, 200, { user: updated });
     }
@@ -1197,7 +1198,7 @@ function createTurfServer(options) {
       const body = await readBody(req);
       const amountInr = Math.max(100, Math.round(Number(body.amountInr) || 0));
       const orderId = `order_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-      const provider = process.env.RAZORPAY_KEY_ID ? 'razorpay' : 'demo_verified';
+      const provider = process.env.RAZORPAY_KEY_ID ? 'razorpay' : 'standard_verified';
       turfDb.db
         .prepare(
           'INSERT INTO payment_orders (id, user_id, amount_inr, currency, status, provider, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
@@ -1739,7 +1740,7 @@ function createTurfServer(options) {
             'match_join',
             'Player Joined Your Match!',
             `${user.name} claimed ${spotsClaimed} spot(s) in your ${m.sport} game on ${m.match_date}.`,
-            '#/matches'
+            '#/bookings'
           );
 
           return { matchId, spotsFilled: nextFilled, status: nextStatus, checkInPin: pin, amountPaid };
@@ -2346,7 +2347,6 @@ function createTurfServer(options) {
             platformCommissionRevenue: payouts.reduce((s, p) => s + p.platformCommission, 0),
           },
           settings: { commissionPct },
-          allowDemoReset: isAdminResetEnabled(),
           dailySeries,
           sportMixSeries,
           owners,
@@ -2505,9 +2505,9 @@ function createTurfServer(options) {
 
       if (pathname === '/api/v1/admin/reset' && method === 'POST') {
         if (!isAdminResetEnabled()) {
-          return sendJson(res, 403, { error: 'Demo reset endpoint is disabled in production.' });
+          return sendJson(res, 403, { error: 'Platform reset endpoint is disabled.' });
         }
-        resetDatabase(turfDb);
+        resetDatabase(turfDb, opts.refDate, opts);
         recordAuditLog(user, 'platform_reset', 'platform', 'default', {});
         broadcastEvent('slots:changed', {});
         broadcastEvent('matches:changed', {});

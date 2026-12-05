@@ -1,6 +1,8 @@
 -- ============================================================================
--- TurfGrid Free Cloud Schema for Supabase (PostgreSQL + RLS + Realtime)
--- Paste into Supabase Dashboard -> SQL Editor -> Run
+-- TurfGrid Optional PostgreSQL Reference Schema (Supabase Cloud)
+-- Note: TurfGrid production runs unified Node 24 SQLite + Supabase Storage
+-- automatic snapshot persistence (server/cloud-backup.js). You do NOT need to
+-- run this SQL when deploying with Render + SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY.
 -- ============================================================================
 
 create extension if not exists pgcrypto;
@@ -164,24 +166,6 @@ create table if not exists public.slot_waitlist (
   unique (turf_id, slot_date, slot_hour, user_id)
 );
 
-create table if not exists public.open_matches (
-  id text primary key,
-  booking_id text unique not null references public.bookings(id) on delete cascade,
-  turf_id text not null references public.turfs(id),
-  captain_id uuid not null references auth.users(id),
-  captain_name text not null,
-  sport text not null,
-  match_date date not null,
-  hours jsonb not null,
-  skill_level text not null default 'Intermediate',
-  total_spots integer not null,
-  spots_filled integer not null default 1,
-  price_per_spot integer not null,
-  notes text default '',
-  status text not null default 'open',
-  created_at timestamptz not null default now()
-);
-
 create table if not exists public.notifications (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id),
@@ -198,16 +182,14 @@ alter table public.profiles enable row level security;
 alter table public.bookings enable row level security;
 alter table public.booking_slots enable row level security;
 alter table public.blocked_slots enable row level security;
-alter table public.open_matches enable row level security;
 alter table public.notifications enable row level security;
 
 create policy "Public read turfs" on public.turfs for select using (true);
 create policy "Public read active slot locks" on public.booking_slots for select using (true);
 create policy "Public read blocked slots" on public.blocked_slots for select using (true);
-create policy "Public read open matches" on public.open_matches for select using (true);
 create policy "Users read own profile" on public.profiles for select using (auth.uid() = id);
 create policy "Users read own bookings" on public.bookings for select using (auth.uid() = user_id);
 create policy "Users read own notifications" on public.notifications for select using (auth.uid() = user_id);
 
 -- Enable Realtime updates across browsers
-alter publication supabase_realtime add table public.booking_slots, public.blocked_slots, public.open_matches, public.notifications;
+alter publication supabase_realtime add table public.booking_slots, public.blocked_slots, public.notifications;

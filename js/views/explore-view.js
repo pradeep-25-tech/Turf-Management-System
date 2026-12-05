@@ -148,7 +148,7 @@
                 >
                   ${sport === 'All' ? icons.ui('compass', 14) : icons.getSportIcon(sport, 14)}
                   <span>${dom.escapeHtml(sport === 'All' ? 'All Sports' : sport)}</span>
-                  <span style="opacity:0.7; font-size:0.74rem;">(${count})</span>
+                  <span style="font-size:0.74rem; font-weight:500;">(${count})</span>
                 </button>
               `;
             }).join('')}

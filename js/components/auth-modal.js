@@ -38,11 +38,9 @@
     let mode = opts.initialMode || 'signin';
     let showPassword = false;
     let resetStepActive = false;
-    let resetCodeIssued = '';
     let resetEmailPending = '';
     let resetStatusNotice = '';
     let pendingVerifyUser = null;
-    let verifyPreviewCode = '';
     let verifySentFlag = false;
     let resendCooldown = 0;
     let resendTimer = null;
@@ -201,9 +199,7 @@
               <button type="submit" class="btn btn-primary btn-lg" style="width:100%;">Send Reset Code</button>
             ` : `
               <div class="surface-elevated" style="padding:0.65rem 0.8rem; font-size:0.8rem; border-color:var(--border-gold);">
-                ${resetCodeIssued
-                  ? `Recovery code: <strong class="mono" style="color:var(--accent-gold);">${dom.escapeHtml(resetCodeIssued)}</strong>`
-                  : dom.escapeHtml(resetStatusNotice || 'Check your inbox for your 6-digit recovery code.')}
+                ${dom.escapeHtml(resetStatusNotice || 'Check your inbox for your 6-digit recovery code.')}
               </div>
               <label class="field">
                 <span class="field-label">6-Digit Code</span>
@@ -229,11 +225,9 @@
 
         ${mode === 'verify' ? `
           <div class="surface-elevated" style="padding:0.75rem 0.85rem; font-size:0.82rem; border-color:var(--border-gold);">
-            ${verifyPreviewCode
-              ? `Verification code (dev preview): <strong class="mono" style="color:var(--accent-gold);">${dom.escapeHtml(verifyPreviewCode)}</strong>`
-              : verifySentFlag
-                ? `We sent a 6-digit verification code to <strong>${dom.escapeHtml(pendingVerifyUser ? pendingVerifyUser.email : '')}</strong>.`
-                : `Verify your email address <strong>${dom.escapeHtml(pendingVerifyUser ? pendingVerifyUser.email : '')}</strong> to secure your account.`}
+            ${verifySentFlag
+              ? `We sent a 6-digit verification code to <strong>${dom.escapeHtml(pendingVerifyUser ? pendingVerifyUser.email : '')}</strong>.`
+              : `Verify your email address <strong>${dom.escapeHtml(pendingVerifyUser ? pendingVerifyUser.email : '')}</strong> to secure your account.`}
           </div>
           <form id="auth-verify-form" style="display:flex; flex-direction:column; gap:0.82rem;">
             <label class="field">
@@ -274,7 +268,6 @@
         btn.addEventListener('click', () => {
           mode = btn.getAttribute('data-switch-mode');
           resetStepActive = false;
-          resetCodeIssued = '';
           resetStatusNotice = '';
           refreshModalBody(dialog);
         });
@@ -367,7 +360,6 @@
 
             if (user && user.emailVerified === false && typeof auth.confirmEmailVerification === 'function') {
               pendingVerifyUser = user;
-              verifyPreviewCode = meta.devPreviewCode || '';
               verifySentFlag = Boolean(meta.verificationSent);
               mode = 'verify';
               refreshModalBody(dialog);
@@ -407,7 +399,6 @@
           if (resendCooldown > 0) return;
           try {
             const res = await auth.sendEmailVerification();
-            verifyPreviewCode = res.devPreviewCode || '';
             verifySentFlag = Boolean(res.sent);
             resendCooldown = 45;
             if (resendTimer) window.clearInterval(resendTimer);
@@ -450,7 +441,6 @@
               const res = await auth.requestPasswordReset(dialog.querySelector('#reset-email').value);
               resetEmailPending = res.email;
               resetStepActive = true;
-              resetCodeIssued = res.resetToken || res.devPreviewToken || '';
               resetStatusNotice = res.message || '';
               refreshModalBody(dialog);
               return;

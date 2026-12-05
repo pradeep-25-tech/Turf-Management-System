@@ -153,14 +153,14 @@
 
       async getProviders(forceRefresh = false) {
         if (!isRemoteAuthMode()) {
-          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'local', demoVipToggleEnabled: true };
+          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'local' };
         }
         if (cachedProviders && !forceRefresh) return cachedProviders;
         try {
           cachedProviders = await authFetch('GET', '/api/v1/auth/providers');
           return cachedProviders;
         } catch (_err) {
-          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'none', demoVipToggleEnabled: false };
+          return { googleEnabled: false, mailerConfigured: false, mailerProvider: 'none' };
         }
       },
 
@@ -173,7 +173,11 @@
       async getSessionUser() {
         if (isRemoteAuthMode()) {
           try {
-            const res = await authFetch('GET', '/api/v1/auth/me');
+            const res = await authFetch('GET', '/api/v1/auth/session');
+            if (!res || !res.user) {
+              clearStoredSession();
+              return null;
+            }
             return sanitizeUser(res.user);
           } catch (_err) {
             clearStoredSession();
@@ -427,9 +431,6 @@
         if (patch.favoriteSport !== undefined) {
           user.favoriteSport = String(patch.favoriteSport || 'Football');
         }
-        if (patch.vipMember !== undefined && (user.role === 'customer' || user.role === 'player')) {
-          user.vipMember = Boolean(patch.vipMember);
-        }
         if (patch.businessName !== undefined && user.role === 'owner') {
           user.businessName = String(patch.businessName || '').trim();
         }
@@ -471,7 +472,7 @@
 
       async sendEmailVerification() {
         if (!isRemoteAuthMode()) {
-          return { ok: true, sent: false, devPreviewCode: '123456' };
+          return { ok: true, sent: false };
         }
         return authFetch('POST', '/api/v1/auth/verify-email/send', {});
       },

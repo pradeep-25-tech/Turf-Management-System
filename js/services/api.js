@@ -940,11 +940,6 @@
         return rev;
       },
 
-      async resetDemoData(currentUser) {
-        assertOwner(currentUser);
-        return adapter.resetSnapshot();
-      },
-
       async upsertCategory(kind, payload, currentUser) {
         assertOwner(currentUser);
         const name = String(payload.name || '').trim();
@@ -1285,7 +1280,7 @@
           orderId: `order_local_${Date.now()}`,
           amountInr: Math.max(100, Math.round(Number(amountInr) || 0)),
           currency: 'INR',
-          provider: 'demo_verified',
+          provider: 'standard_verified',
           razorpayKeyId: null,
         };
       },
@@ -1459,7 +1454,7 @@
           kind: 'match_join',
           title: 'Player Joined Your Match!',
           message: `${currentUser.name} claimed ${spotsClaimed} spot(s) in your ${match.sport} game on ${match.date}.`,
-          linkHash: '#/matches',
+          linkHash: '#/bookings',
           isRead: false,
           createdAt: new Date().toISOString(),
         });
@@ -2028,14 +2023,6 @@
         });
         await adapter.saveSnapshot(db);
         return { ticket: t };
-      },
-
-      async resetDemoData(currentUser) {
-        assertWebsiteAdmin(currentUser);
-        if (isRemoteApiMode()) {
-          return cloudRequest('POST', '/api/v1/admin/reset', {});
-        }
-        return adapter.resetSnapshot();
       },
     };
 

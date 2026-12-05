@@ -11,13 +11,11 @@
     const user = state.currentUser;
     if (!user) return;
 
-    const [{ bookings }, catalog, sessions, providers] = await Promise.all([
+    const [{ bookings }, catalog, sessions] = await Promise.all([
       api.BookingService.listBookings(user),
       api.TurfService.listTurfs({ date: format.getTodayIso() }),
       typeof auth.listSessions === 'function' ? auth.listSessions().catch(() => []) : Promise.resolve([]),
-      typeof auth.getProviders === 'function' ? auth.getProviders() : Promise.resolve({ demoVipToggleEnabled: false }),
     ]);
-    const allowVipToggle = Boolean(providers && providers.demoVipToggleEnabled);
     const savedTurfs = (catalog.turfs || []).filter((t) => t.isFavorite);
     const activeBookings = bookings.filter((b) => b.status !== 'cancelled');
     const totalSpent = activeBookings.reduce((sum, b) => sum + b.grandTotal, 0);
@@ -114,17 +112,11 @@
                     </p>
                   </div>
                 </div>
-                ${allowVipToggle ? `
-                  <button type="button" class="btn ${user.vipMember ? 'btn-secondary' : 'btn-gold'}" id="profile-vip-toggle-btn" style="margin-top:1rem; width:100%;">
-                    ${user.vipMember ? 'Pause Black VIP' : 'Activate Black VIP'}
-                  </button>
-                ` : `
                   <div style="margin-top:0.85rem; font-size:0.8rem; color:var(--text-secondary);">
                     ${user.vipMember
                       ? 'Your TurfGrid Black VIP benefit is active and applies -12% automatically at checkout.'
                       : 'Eligible via TurfGrid Administration or seasonal player rewards.'}
                   </div>
-                `}
               </section>
             ` : ''}
           </div>
@@ -243,19 +235,6 @@
       window.location.hash = '#/';
     });
 
-    const vipBtn = rootEl.querySelector('#profile-vip-toggle-btn');
-    if (vipBtn) {
-      vipBtn.addEventListener('click', async () => {
-        const updated = await auth.updateProfile(user.id, { vipMember: !user.vipMember });
-        store.setCurrentUser(updated);
-        dom.showToast(
-          updated.vipMember ? 'TurfGrid Black VIP activated (-12% applied)!' : 'Black VIP paused.',
-          'success'
-        );
-        renderProfileView(rootEl);
-      });
-    }
-
     rootEl.querySelector('#profile-edit-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
@@ -290,10 +269,10 @@
     if (sendOtpBtn) {
       sendOtpBtn.addEventListener('click', async () => {
         try {
-          const res = await auth.sendEmailVerification();
+          await auth.sendEmailVerification();
           const hint = rootEl.querySelector('#prof-otp-hint');
-          if (hint && res.devPreviewCode) {
-            hint.innerHTML = `Dev preview verification code: <strong class="mono">${dom.escapeHtml(res.devPreviewCode)}</strong>`;
+          if (hint) {
+            hint.textContent = `Verification code issued for ${user.email}. Check your inbox to confirm.`;
           }
           dom.showToast('Verification code sent to your email.', 'success');
         } catch (err) {

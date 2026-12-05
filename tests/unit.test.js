@@ -28,11 +28,101 @@ function createMockStorage() {
   };
 }
 
+function createFixtureUsers() {
+  return [
+    {
+      id: 'user-player-aarav',
+      name: 'Aarav Mehta',
+      email: 'aarav@turfgrid.in',
+      phone: '9876543210',
+      password: 'Player@123',
+      role: 'customer',
+      vipMember: false,
+      favoriteSport: 'Football',
+      accountStatus: 'active',
+      verificationStatus: 'none',
+    },
+    {
+      id: 'user-vip-meera',
+      name: 'Meera Joshi',
+      email: 'meera.vip@turfgrid.in',
+      phone: '9764112200',
+      password: 'Vip@1234',
+      role: 'customer',
+      vipMember: true,
+      favoriteSport: 'Badminton',
+      accountStatus: 'active',
+      verificationStatus: 'none',
+    },
+    {
+      id: 'user-owner-vikram',
+      name: 'Vikramaditya Singh',
+      email: 'owner@turfgrid.in',
+      phone: '9800011122',
+      password: 'Owner@123',
+      role: 'owner',
+      vipMember: false,
+      favoriteSport: 'Football',
+      accountStatus: 'active',
+      verificationStatus: 'verified',
+      businessName: 'Apex Sports Ventures',
+      businessCity: 'Bengaluru',
+      licenseNumber: 'KA-TURF-2026-8841',
+    },
+    {
+      id: 'user-owner-ananya',
+      name: 'Neha Deshmukh',
+      email: 'neha.owner@turfgrid.in',
+      phone: '9811122334',
+      password: 'Owner@123',
+      role: 'owner',
+      vipMember: false,
+      favoriteSport: 'Badminton',
+      accountStatus: 'active',
+      verificationStatus: 'verified',
+      businessName: 'Deccan Athletic Collective',
+      businessCity: 'Hyderabad',
+      licenseNumber: 'TS-SPORT-2026-4410',
+    },
+    {
+      id: 'user-owner-kabir',
+      name: 'Kabir Malhotra',
+      email: 'kabir.pending@turfgrid.in',
+      phone: '9833344556',
+      password: 'Owner@123',
+      role: 'owner',
+      vipMember: false,
+      favoriteSport: 'Kabaddi',
+      accountStatus: 'active',
+      verificationStatus: 'pending',
+      businessName: 'Metro Arena Partners',
+      businessCity: 'Mumbai',
+      licenseNumber: 'MH-CLUB-2026-9912',
+    },
+    {
+      id: 'user-admin-platform',
+      name: 'Siddharth Rao (Platform Admin)',
+      email: 'admin@turfgrid.in',
+      phone: '9900099000',
+      password: 'Admin@123',
+      role: 'admin',
+      vipMember: false,
+      favoriteSport: 'Football',
+      accountStatus: 'active',
+      verificationStatus: 'verified',
+      businessName: 'TurfGrid Platform Operations',
+      businessCity: 'Bengaluru',
+      licenseNumber: 'PLATFORM-ROOT',
+    },
+  ];
+}
+
 function buildTestHarness(refDate) {
   const local = createMockStorage();
   const session = createMockStorage();
-  const adapter = new LocalStorageAdapter(local);
-  const freshSeed = seed.createInitialSeed(refDate);
+  const fixtureOpts = { users: createFixtureUsers() };
+  const adapter = new LocalStorageAdapter(local, fixtureOpts);
+  const freshSeed = seed.createInitialSeed(refDate, fixtureOpts);
   local.setItem(STORAGE_KEY, JSON.stringify(freshSeed));
   const authService = createAuthService(adapter, { local, session });
   return { local, session, adapter, authService, ...createServices(adapter) };
@@ -46,8 +136,12 @@ test('crypto.sha256Hex matches Node built-in FIPS 180-4 SHA-256 across ASCII and
   }
 });
 
-test('catalog covers strictly the 7 sports with bespoke SVG icons, court blueprints, and 6 seeded users', () => {
-  const initial = seed.createInitialSeed(new Date(2026, 10, 27, 9, 0, 0));
+test('catalog covers strictly the 7 sports with bespoke SVG icons, court blueprints, and zero public browser passwords', () => {
+  const ref = new Date(2026, 10, 27, 9, 0, 0);
+  const publicSeed = seed.createInitialSeed(ref);
+  assert.equal(publicSeed.users.length, 0);
+
+  const initial = seed.createInitialSeed(ref, { users: createFixtureUsers() });
   const expectedSports = ['Football', 'Cricket', 'Badminton', 'Tennis', 'Basketball', 'Volleyball', 'Kabaddi'];
   assert.equal(seed.SPORTS_CATALOG.length, 7);
   assert.deepEqual(
@@ -56,6 +150,8 @@ test('catalog covers strictly the 7 sports with bespoke SVG icons, court bluepri
   );
   assert.equal(initial.turfs.length, 11);
   assert.equal(initial.users.length, 6);
+  assert.match(format.formatDateShort('2026-11-27', ref), /^Today,/);
+  assert.equal(format.formatDateShort('2026-11-28', ref), '28 Nov');
 
   const seededSports = new Set(initial.turfs.map((t) => t.sport));
   for (const sportEntry of seed.SPORTS_CATALOG) {
@@ -469,7 +565,7 @@ test('LocalStorageAdapter migrates pre-v3 snapshots, legacy sports to 7-sport ca
     })
   );
 
-  const adapter = new LocalStorageAdapter(storage);
+  const adapter = new LocalStorageAdapter(storage, { users: createFixtureUsers() });
   const hydrated = await adapter.fetchSnapshot();
   assert.equal(hydrated.schemaVersion, 3);
   assert.equal(hydrated.users.length, 6);
@@ -496,7 +592,7 @@ test('LocalStorageAdapter migrates pre-v3 snapshots, legacy sports to 7-sport ca
       ],
     })
   );
-  const adapterV1 = new LocalStorageAdapter(storageV1);
+  const adapterV1 = new LocalStorageAdapter(storageV1, { users: createFixtureUsers() });
   const migrated = await adapterV1.fetchSnapshot();
   assert.equal(migrated.turfs.length, 11);
   assert.equal(migrated.users.length, 6);
@@ -616,12 +712,12 @@ test('OwnerService manages Sport/Addon/Tag categories, live add-ons, and booking
 
 test('LocalStorageAdapter backfills default categories and addons on existing snapshots', async () => {
   const storage = createMockStorage();
-  const base = seed.createInitialSeed();
+  const base = seed.createInitialSeed(undefined, { users: createFixtureUsers() });
   delete base.categories;
   delete base.addons;
   storage.setItem(STORAGE_KEY, JSON.stringify(base));
 
-  const adapter = new LocalStorageAdapter(storage);
+  const adapter = new LocalStorageAdapter(storage, { users: createFixtureUsers() });
   const hydrated = await adapter.fetchSnapshot();
   assert.equal(hydrated.categories.sportCategories.length, 4);
   assert.equal(hydrated.categories.addonCategories.length, 3);

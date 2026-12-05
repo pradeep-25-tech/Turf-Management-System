@@ -568,8 +568,11 @@
       };
 
       const renderPromosTab = () => {
-        const promoList = Object.entries(promoCodes).map(([code, rule]) => ({
-          code,
+        const promoEntries = Array.isArray(promoCodes)
+          ? promoCodes.map((rule) => [rule.code, rule])
+          : Object.entries(promoCodes || {});
+        const promoList = promoEntries.map(([code, rule]) => ({
+          code: String((rule && rule.code) || code || '').toUpperCase(),
           type: rule.type || 'percent',
           value: Number(rule.value || 0),
           minSubtotal: Number(rule.minSubtotal || 0),
@@ -811,11 +814,6 @@
                   <button type="button" class="btn btn-secondary btn-sm" id="admin-refresh-btn">
                     ${icons.ui('refresh', 14)} Refresh Metrics
                   </button>
-                  ${data.allowDemoReset !== false ? `
-                    <button type="button" class="btn btn-ghost btn-sm" id="admin-reset-demo-btn" title="Restore seeded 7-sport platform demo state">
-                      ${icons.ui('refresh', 14)} Reset Demo Platform
-                    </button>
-                  ` : ''}
                 </div>
               </div>
             </header>
@@ -853,17 +851,6 @@
 
       rootEl.querySelector('#admin-refresh-btn')?.addEventListener('click', () => {
         paintAdmin({ preserveScroll: true });
-      });
-
-      rootEl.querySelector('#admin-reset-demo-btn')?.addEventListener('click', async () => {
-        try {
-          await api.PlatformAdminService.resetDemoData(currentUser);
-          store.bumpRevision();
-          dom.showToast('Platform catalog, users, and demo data reset cleanly.', 'info');
-          paintAdmin({ preserveScroll: false });
-        } catch (err) {
-          dom.showToast(err.message, 'error');
-        }
       });
 
       // Owner verification button bindings (shared across Overview & Verification tab)

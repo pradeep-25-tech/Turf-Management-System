@@ -1,12 +1,125 @@
 /**
- * Idempotent SQLite Seeder reusing the 10-Sport Catalog, Users, Bookings & Open Matches.
+ * Idempotent SQLite Seeder & Standalone Accounts Config Sync Engine.
+ * Reads account credentials from:
+ *  1. options.accountsConfig (test fixtures)
+ *  2. process.env.SEED_ACCOUNTS_JSON
+ *  3. demo-accounts.local.json (gitignored local file)
+ *  4. demo-accounts.example.json (template fallback; non-admin passwords randomized in production)
  */
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const frontendSeed = require('../js/data/seed.js');
 const format = require('../js/utils/format.js');
-const { hashPasswordScrypt } = require('./auth.js');
+const { hashPasswordScrypt, verifyPasswordScrypt, sha256Hex } = require('./auth.js');
+
+const ROOT_DIR = path.resolve(__dirname, '..');
+const LOCAL_ACCOUNTS_FILE = path.join(ROOT_DIR, 'demo-accounts.local.json');
+const EXAMPLE_ACCOUNTS_FILE = path.join(ROOT_DIR, 'demo-accounts.example.json');
+
+function normalizeAccountEntry(raw, fallbackDateIso) {
+  return {
+    id: String(raw.id || '').trim(),
+    name: String(raw.name || 'TurfGrid User').trim(),
+    email: String(raw.email || '').trim().toLowerCase(),
+    phone: String(raw.phone || '9800000000').replace(/\D/g, '').slice(0, 10) || '9800000000',
+    password: String(raw.password || ''),
+    role: ['customer', 'player', 'owner', 'admin'].includes(raw.role) ? raw.role : 'customer',
+    vipMember: Boolean(raw.vipMember),
+    favoriteSport: String(raw.favoriteSport || 'Football'),
+    accountStatus: raw.accountStatus === 'suspended' ? 'suspended' : 'active',
+    verificationStatus: ['none', 'pending', 'verified', 'rejected'].includes(raw.verificationStatus)
+      ? raw.verificationStatus
+      : raw.role === 'owner'
+        ? 'pending'
+        : 'none',
+    businessName: String(raw.businessName || '').trim(),
+    businessCity: String(raw.businessCity || '').trim(),
+    licenseNumber: String(raw.licenseNumber || '').trim(),
+    verificationNote: String(raw.verificationNote || '').trim(),
+    createdAt: String(raw.createdAt || `${fallbackDateIso || '2026-01-01'}T09:00:00`),
+  };
+}
+
+function loadStarterAccountsConfig(options) {
+  const opts = options || {};
+  let rawList = null;
+  let sourceLabel = 'none';
+  let isExplicitOverride = false;
+
+  if (Array.isArray(opts.accountsConfig)) {
+    rawList = opts.accountsConfig;
+    sourceLabel = 'test-fixture';
+    isExplicitOverride = true;
+  } else if (process.env.SEED_ACCOUNTS_JSON && !opts.ignoreLocalAccountsFile) {
+    try {
+      const parsed = JSON.parse(process.env.SEED_ACCOUNTS_JSON);
+      rawList = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.accounts) ? parsed.accounts : null;
+      if (rawList) {
+        sourceLabel = 'SEED_ACCOUNTS_JSON';
+        isExplicitOverride = true;
+      }
+    } catch (err) {
+      console.warn(`[Seed] Ignoring invalid SEED_ACCOUNTS_JSON: ${err.message}`);
+    }
+  }
+
+  if (!rawList && !opts.ignoreLocalAccountsFile && fs.existsSync(LOCAL_ACCOUNTS_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_ACCOUNTS_FILE, 'utf8'));
+    rawList = Array.isArray(parsed?.accounts) ? parsed.accounts : Array.isArray(parsed) ? parsed : [];
+    sourceLabel = 'demo-accounts.local.json';
+    isExplicitOverride = true;
+  }
+
+  if (!rawList && fs.existsSync(EXAMPLE_ACCOUNTS_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(EXAMPLE_ACCOUNTS_FILE, 'utf8'));
+    rawList = Array.isArray(parsed?.accounts) ? parsed.accounts : Array.isArray(parsed) ? parsed : [];
+    sourceLabel = 'demo-accounts.example.json';
+    isExplicitOverride = false;
+  }
+
+  const todayIso = format.getTodayIso(opts.refDate);
+  const accounts = (rawList || [])
+    .map((entry) => normalizeAccountEntry(entry, todayIso))
+    .filter((entry) => entry.id && entry.email);
+
+  const hashPayload = JSON.stringify({
+    sourceLabel,
+    accounts,
+    adminEmail: String(process.env.ADMIN_EMAIL || '').trim().toLowerCase(),
+    adminPasswordLen: String(process.env.ADMIN_PASSWORD || '').length,
+  });
+
+  return {
+    accounts,
+    sourceLabel,
+    isExplicitOverride,
+    configHash: sha256Hex(hashPayload),
+  };
+}
+
+function resolveAccountPassword(account, cfgInfo, options) {
+  const opts = options || {};
+  const envAdminPw = String(process.env.ADMIN_PASSWORD || '');
+  if (account.id === 'user-admin-platform' && envAdminPw.length >= 8) {
+    return envAdminPw;
+  }
+  const keepStarter =
+    process.env.NODE_ENV !== 'production' ||
+    process.env.KEEP_STARTER_PASSWORDS === 'true' ||
+    process.env.KEEP_DEMO_PASSWORDS === 'true' ||
+    (cfgInfo.isExplicitOverride && !opts.forceRandomizeFallback);
+
+  if (account.id !== 'user-admin-platform' && !keepStarter) {
+    return crypto.randomBytes(18).toString('hex');
+  }
+  if (account.password && account.password.length >= 8) {
+    return account.password;
+  }
+  return crypto.randomBytes(18).toString('hex');
+}
 
 function syncProductionAdminCredentials(db) {
   const adminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -28,8 +141,134 @@ function syncProductionAdminCredentials(db) {
   }
 }
 
-function seedDatabaseIfEmpty(turfDb, refDate) {
+function syncStarterAccounts(turfDb, options) {
   const db = turfDb.db;
+  const opts = options || {};
+  const cfg = loadStarterAccountsConfig(opts);
+  const envAdminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const metaRow = db.prepare("SELECT v FROM meta_kv WHERE k = 'starter_accounts_sha256'").get();
+
+  if (!opts.force && metaRow && metaRow.v === cfg.configHash) {
+    syncProductionAdminCredentials(db);
+    return { syncedCount: 0, skippedUnchanged: true, sourceLabel: cfg.sourceLabel, summary: [] };
+  }
+
+  const summary = [];
+  turfDb.transaction(() => {
+    const insertUser = db.prepare(`
+      INSERT INTO users (
+        id, name, email, phone, role, vip_member, favorite_sport,
+        account_status, verification_status, business_name, business_city, license_number, verification_note,
+        salt, password_hash, email_verified, auth_provider, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'local', ?)
+    `);
+
+    for (const acc of cfg.accounts) {
+      const targetEmail = acc.id === 'user-admin-platform' && envAdminEmail ? envAdminEmail : acc.email;
+      const existing = db.prepare('SELECT * FROM users WHERE id = ?').get(acc.id);
+      const pw = resolveAccountPassword(acc, cfg, opts);
+
+      if (!existing) {
+        const emailConflict = db.prepare('SELECT id FROM users WHERE email = ?').get(targetEmail);
+        if (emailConflict) continue;
+        const { salt, hash } = hashPasswordScrypt(pw);
+        insertUser.run(
+          acc.id,
+          acc.name,
+          targetEmail,
+          acc.phone,
+          acc.role,
+          acc.vipMember ? 1 : 0,
+          acc.favoriteSport,
+          acc.accountStatus,
+          acc.verificationStatus,
+          acc.businessName,
+          acc.businessCity,
+          acc.licenseNumber,
+          acc.verificationNote,
+          salt,
+          hash,
+          acc.createdAt
+        );
+        summary.push({ id: acc.id, name: acc.name, email: targetEmail, role: acc.role });
+        continue;
+      }
+
+      const emailConflict = db.prepare('SELECT id FROM users WHERE email = ? AND id != ?').get(targetEmail, acc.id);
+      const finalEmail = emailConflict ? existing.email : targetEmail;
+      const emailChanged = finalEmail !== existing.email;
+
+      let nextSalt = existing.salt;
+      let nextHash = existing.password_hash;
+      let passwordChanged = false;
+      if (acc.password && !verifyPasswordScrypt(pw, existing.salt, existing.password_hash)) {
+        const pair = hashPasswordScrypt(pw);
+        nextSalt = pair.salt;
+        nextHash = pair.hash;
+        passwordChanged = true;
+      }
+
+      db.prepare(`
+        UPDATE users SET
+          name = ?,
+          email = ?,
+          phone = ?,
+          role = ?,
+          vip_member = ?,
+          favorite_sport = ?,
+          account_status = ?,
+          verification_status = ?,
+          business_name = ?,
+          business_city = ?,
+          license_number = ?,
+          verification_note = ?,
+          salt = ?,
+          password_hash = ?
+        WHERE id = ?
+      `).run(
+        acc.name,
+        finalEmail,
+        acc.phone,
+        acc.role,
+        acc.vipMember ? 1 : 0,
+        acc.favoriteSport,
+        acc.accountStatus,
+        acc.verificationStatus,
+        acc.businessName,
+        acc.businessCity,
+        acc.licenseNumber,
+        acc.verificationNote,
+        nextSalt,
+        nextHash,
+        acc.id
+      );
+
+      if (emailChanged || passwordChanged) {
+        db.prepare("UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''").run(
+          new Date().toISOString(),
+          acc.id
+        );
+      }
+
+      summary.push({ id: acc.id, name: acc.name, email: finalEmail, role: acc.role });
+    }
+
+    syncProductionAdminCredentials(db);
+    db.prepare("INSERT OR REPLACE INTO meta_kv (k, v) VALUES ('starter_accounts_sha256', ?)").run(cfg.configHash);
+  });
+
+  return {
+    syncedCount: summary.length,
+    skippedUnchanged: false,
+    sourceLabel: cfg.sourceLabel,
+    summary,
+  };
+}
+
+function seedDatabaseIfEmpty(turfDb, refDate, options) {
+  const db = turfDb.db;
+  const opts = options || {};
   const existingUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users').get();
   if (existingUsers.cnt > 0) {
     const hasAdmin = db.prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'").get().cnt > 0;
@@ -37,8 +276,7 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
       .prepare("SELECT COUNT(*) AS cnt FROM turfs WHERE sport IN ('7v7 Football', '5v5 Football', '11v11 Football', 'Futsal', 'Box Cricket', 'Padel', 'Pickleball', 'Lawn Tennis', '3x3 Basketball')")
       .get().cnt > 0;
     if (hasAdmin && !hasLegacySport) {
-      syncProductionAdminCredentials(db);
-      // Backfill promo codes & platform settings if upgrading existing DB
+      syncStarterAccounts(turfDb, { ...opts, force: Boolean(opts.forceSyncAccounts) });
       const promoCnt = db.prepare('SELECT COUNT(*) AS cnt FROM promo_codes').get().cnt;
       if (promoCnt === 0) {
         const insPromo = db.prepare(
@@ -51,63 +289,54 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
       db.prepare("INSERT OR IGNORE INTO platform_settings (id, commission_pct, currency) VALUES ('default', 10, 'INR')").run();
       return false;
     }
-    return resetDatabase(turfDb, refDate);
+    return resetDatabase(turfDb, refDate, opts);
   }
 
-  const initial = frontendSeed.createInitialSeed(refDate);
+  const cfg = loadStarterAccountsConfig({ ...opts, refDate });
+  const initial = frontendSeed.createInitialSeed(refDate, { users: cfg.accounts });
   const today = format.getTodayIso(refDate);
   const tomorrow = format.addDaysIso(today, 1);
 
   const envAdminEmail = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
   const envAdminPassword = String(process.env.ADMIN_PASSWORD || '');
   if (process.env.NODE_ENV === 'production' && !envAdminPassword) {
-    console.warn('[Security] ADMIN_PASSWORD env var is not set; using default seeded admin password until updated.');
+    console.warn('[Security] ADMIN_PASSWORD env var is not set; using configured admin starter password until updated.');
   }
-
-  const keepDemoPasswords = process.env.NODE_ENV !== 'production' || process.env.KEEP_DEMO_PASSWORDS === 'true';
-  const randDemoPw = () => crypto.randomBytes(18).toString('hex');
-
-  const demoPasswords = {
-    'user-player-aarav': keepDemoPasswords ? 'Player@123' : randDemoPw(),
-    'user-vip-meera': keepDemoPasswords ? 'Vip@1234' : randDemoPw(),
-    'user-owner-vikram': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
-    'user-owner-ananya': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
-    'user-owner-kabir': keepDemoPasswords ? 'Owner@123' : randDemoPw(),
-    'user-admin-platform': envAdminPassword && envAdminPassword.length >= 8 ? envAdminPassword : 'Admin@123',
-  };
 
   turfDb.transaction(() => {
     const insertUser = db.prepare(`
       INSERT INTO users (
         id, name, email, phone, role, vip_member, favorite_sport,
         account_status, verification_status, business_name, business_city, license_number, verification_note,
-        salt, password_hash, created_at
+        salt, password_hash, email_verified, auth_provider, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'local', ?)
     `);
-    for (const u of initial.users) {
-      const resolvedEmail = u.id === 'user-admin-platform' && envAdminEmail ? envAdminEmail : u.email.toLowerCase();
-      const pw = demoPasswords[u.id] || 'Player@123';
+    for (const acc of cfg.accounts) {
+      const resolvedEmail = acc.id === 'user-admin-platform' && envAdminEmail ? envAdminEmail : acc.email;
+      const pw = resolveAccountPassword(acc, cfg, opts);
       const { salt, hash } = hashPasswordScrypt(pw);
       insertUser.run(
-        u.id,
-        u.name,
+        acc.id,
+        acc.name,
         resolvedEmail,
-        u.phone,
-        u.role,
-        u.vipMember ? 1 : 0,
-        u.favoriteSport || 'Football',
-        u.accountStatus || 'active',
-        u.verificationStatus || 'none',
-        u.businessName || '',
-        u.businessCity || '',
-        u.licenseNumber || '',
-        u.verificationNote || '',
+        acc.phone,
+        acc.role,
+        acc.vipMember ? 1 : 0,
+        acc.favoriteSport,
+        acc.accountStatus,
+        acc.verificationStatus,
+        acc.businessName,
+        acc.businessCity,
+        acc.licenseNumber,
+        acc.verificationNote,
         salt,
         hash,
-        u.createdAt
+        acc.createdAt
       );
     }
+
+    db.prepare("INSERT OR REPLACE INTO meta_kv (k, v) VALUES ('starter_accounts_sha256', ?)").run(cfg.configHash);
 
     const insertTurf = db.prepare(`
       INSERT INTO turfs (
@@ -252,7 +481,10 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
       insertFav.run('user-player-aarav', favTurfId);
     }
 
-    // Seed 2 Open Community Matches for Track 2 Matchmaking Lobby
+    const accById = new Map(cfg.accounts.map((u) => [u.id, u]));
+    const firstPlayer = accById.get('user-player-aarav');
+    const secondPlayer = accById.get('user-vip-meera');
+
     db.prepare(`
       INSERT INTO open_matches (
         id, booking_id, turf_id, captain_id, captain_name, sport, match_date, hours_json,
@@ -263,7 +495,7 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
       'TG-2026-4108',
       'turf-apex-football',
       'user-player-aarav',
-      'Aarav Mehta',
+      firstPlayer ? firstPlayer.name : 'Squad Captain',
       'Football',
       today,
       JSON.stringify([19, 20]),
@@ -286,7 +518,7 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
       'TG-2026-4192',
       'turf-strikezone-cricket',
       'user-vip-meera',
-      'Meera Joshi',
+      secondPlayer ? secondPlayer.name : 'Cricket Captain',
       'Cricket',
       tomorrow,
       JSON.stringify([18, 19]),
@@ -303,10 +535,11 @@ function seedDatabaseIfEmpty(turfDb, refDate) {
   return true;
 }
 
-function resetDatabase(turfDb, refDate) {
+function resetDatabase(turfDb, refDate, options) {
   const db = turfDb.db;
   turfDb.transaction(() => {
     const tables = [
+      'meta_kv',
       'uploaded_media',
       'support_tickets',
       'audit_logs',
@@ -335,10 +568,12 @@ function resetDatabase(turfDb, refDate) {
       db.exec(`DELETE FROM ${tbl};`);
     }
   });
-  return seedDatabaseIfEmpty(turfDb, refDate);
+  return seedDatabaseIfEmpty(turfDb, refDate, options);
 }
 
 module.exports = {
+  loadStarterAccountsConfig,
+  syncStarterAccounts,
   seedDatabaseIfEmpty,
   resetDatabase,
 };

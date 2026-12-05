@@ -32,7 +32,20 @@ Render's Free Web Service wipes its local container disk when the app sleeps or 
 
 > Note: You do **not** need to manually create any Storage bucket — TurfGrid automatically creates the private `turfgrid-db` bucket on first write and restores `turfgrid.db` on container startup.
 
-*(Skip Step 2 only if this is a short-lived classroom demo where database reset on container sleep is acceptable.)*
+*(Skip Step 2 only if temporary container-local SQLite resets on sleep are acceptable.)*
+
+---
+
+## Step 2B — Customize Starter Account Credentials (Separate Config File)
+
+All starter account names, emails, mobile numbers, passwords, and business details live in **`demo-accounts.local.json`** (copied from `demo-accounts.example.json` and excluded from Git via `.gitignore`).
+
+1. Open `demo-accounts.local.json` and update any account's `name`, `email`, `phone`, `password`, `vipMember`, or owner business fields.
+2. Apply changes without losing bookings or arenas by running:
+   ```powershell
+   npm run sync-accounts
+   ```
+   *(On Render cloud production, set `SEED_ACCOUNTS_JSON` or `ADMIN_EMAIL` / `ADMIN_PASSWORD` in Render Environment Variables so credentials never need to live in Git.)*
 
 ---
 
@@ -47,7 +60,7 @@ Render's Free Web Service wipes its local container disk when the app sleeps or 
    - **`SUPABASE_URL`**: Paste from Step 2 *(leave blank only if skipping cloud persistence)*
    - **`SUPABASE_SERVICE_ROLE_KEY`**: Paste from Step 2 *(leave blank only if skipping cloud persistence)*
    - **`ALLOWED_ORIGIN`**: Leave `*` for the first deploy (you will lock this to your exact `https://...onrender.com` URL in Step 4)
-   - **`RAZORPAY_KEY_ID`**, **`RAZORPAY_KEY_SECRET`**, **`RAZORPAY_WEBHOOK_SECRET`**: Optional Razorpay Test/Live keys (leave empty to keep clean demo checkout active)
+   - **`RAZORPAY_KEY_ID`**, **`RAZORPAY_KEY_SECRET`**, **`RAZORPAY_WEBHOOK_SECRET`**: Optional Razorpay Test/Live keys (leave empty to use standard server-verified checkout)
    - **`GMAIL_USER`** & **`GMAIL_APP_PASSWORD`** *(or `BREVO_API_KEY`)*: Free real email OTP & password reset sender (no custom domain needed — see Step 3B below)
    - **`GOOGLE_CLIENT_ID`** & **`GOOGLE_CLIENT_SECRET`**: Optional free Google Sign-In OAuth keys (see Step 3B below)
 5. Click **Apply** and wait ~2–4 minutes for Render to build the Docker image and show **Live** in green.
@@ -93,7 +106,7 @@ Render's Free Web Service wipes its local container disk when the app sleeps or 
    - Open `https://<your-app>.onrender.com/.env` and `/.gitignore` → confirm both return `403 Forbidden`.
 4. **Verify All 3 Roles Live**:
    - **Customer**: Browse 7 sports on Explore, hold & confirm a booking, open the QR pass & **GST Invoice**, submit a verified review or support ticket.
-   - **Website Admin**: Sign in using your `ADMIN_EMAIL` and `ADMIN_PASSWORD` from Step 3, open `#/admin` to verify Turf Owners, manage Promos & Commission, and review Support Tickets. Notice **Reset Demo Platform** is hidden automatically in production.
+   - **Website Admin**: Sign in using your `ADMIN_EMAIL` and `ADMIN_PASSWORD` from Step 3, open `#/admin` to verify Turf Owners, grant/revoke Black VIP memberships, manage Promos & Commission, and review Support Tickets.
    - **Turf Owner**: Sign in as an approved Turf Owner, upload a compressed arena photo (persisted in SQLite `uploaded_media`), check Gate Check-In (`Cash`/`UPI`), and verify Net Payout totals.
 
 ---

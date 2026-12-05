@@ -50,16 +50,17 @@
   }
 
   class LocalStorageAdapter {
-    constructor(storageEngine) {
+    constructor(storageEngine, seedOptions) {
       this.storage =
         storageEngine ||
         (typeof window !== 'undefined' && window.localStorage ? window.localStorage : null);
+      this.seedOptions = seedOptions || null;
       this.memoryFallback = null;
     }
 
     _hydrateSnapshotDefaults(snapshot) {
       let changed = false;
-      const fresh = seed.createInitialSeed();
+      const fresh = seed.createInitialSeed(undefined, this.seedOptions);
       const allowedSports = new Set(seed.SPORTS_CATALOG.map((s) => s.name));
       const hasLegacySports =
         Array.isArray(snapshot.turfs) &&
@@ -200,7 +201,7 @@
         return clone(this._hydrateSnapshotDefaults(this.memoryFallback));
       }
 
-      const initial = this._migrateLegacyBookings(seed.createInitialSeed());
+      const initial = this._migrateLegacyBookings(seed.createInitialSeed(undefined, this.seedOptions));
       this._writeRaw(initial);
       return clone(initial);
     }
@@ -224,7 +225,7 @@
     }
 
     async resetSnapshot(refDate) {
-      const fresh = seed.createInitialSeed(refDate);
+      const fresh = seed.createInitialSeed(refDate, this.seedOptions);
       return this._writeRaw(fresh);
     }
   }

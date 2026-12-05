@@ -311,7 +311,7 @@ class TurfDb {
         amount_inr INTEGER NOT NULL,
         currency TEXT NOT NULL DEFAULT 'INR',
         status TEXT NOT NULL DEFAULT 'created',
-        provider TEXT NOT NULL DEFAULT 'demo_verified',
+        provider TEXT NOT NULL DEFAULT 'standard_verified',
         payload_json TEXT,
         created_at TEXT NOT NULL
       );
@@ -321,6 +321,11 @@ class TurfDb {
         mime_type TEXT NOT NULL,
         data BLOB NOT NULL,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS meta_kv (
+        k TEXT PRIMARY KEY,
+        v TEXT NOT NULL
       );
     `);
     this._ensureMigrations();

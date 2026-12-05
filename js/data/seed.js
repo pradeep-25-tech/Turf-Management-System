@@ -1,6 +1,6 @@
 /**
- * 7-Sport Luxury Catalog (Football, Cricket, Badminton, Tennis, Basketball, Volleyball, Kabaddi),
- * Multi-Role Demo Seed (Customer, Verified/Pending Turf Owners, Website Admin) & Dynamic Seed Generator.
+ * 7-Sport Luxury Catalog (Football, Cricket, Badminton, Tennis, Basketball, Volleyball, Kabaddi)
+ * & Dynamic Schedule Seed Generator.
  */
 (function (root) {
   'use strict';
@@ -216,7 +216,8 @@
     return found ? found.category : 'Multi-Sport';
   }
 
-  function createInitialSeed(refDate) {
+  function createInitialSeed(refDate, options) {
+    const opts = options || {};
     const today = format.getTodayIso(refDate);
     const tomorrow = format.addDaysIso(today, 1);
     const dayAfter = format.addDaysIso(today, 2);
@@ -809,116 +810,28 @@
       },
     ];
 
-    const users = [
-      {
-        id: 'user-player-aarav',
-        name: 'Aarav Mehta',
-        email: 'aarav@turfgrid.in',
-        phone: '9876543210',
-        role: 'customer',
-        vipMember: false,
-        favoriteSport: 'Football',
-        accountStatus: 'active',
-        verificationStatus: 'none',
-        businessName: '',
-        businessCity: '',
-        licenseNumber: '',
-        verificationNote: '',
-        salt: 'seed_salt_aarav1',
-        passwordHash: cryptoMod.hashPassword('Player@123', 'seed_salt_aarav1'),
-        createdAt: `${threeDaysAgo}T09:00:00`,
-      },
-      {
-        id: 'user-vip-meera',
-        name: 'Meera Joshi',
-        email: 'meera.vip@turfgrid.in',
-        phone: '9764112200',
-        role: 'customer',
-        vipMember: true,
-        favoriteSport: 'Badminton',
-        accountStatus: 'active',
-        verificationStatus: 'none',
-        businessName: '',
-        businessCity: '',
-        licenseNumber: '',
-        verificationNote: '',
-        salt: 'seed_salt_meera2',
-        passwordHash: cryptoMod.hashPassword('Vip@1234', 'seed_salt_meera2'),
-        createdAt: `${threeDaysAgo}T09:05:00`,
-      },
-      {
-        id: 'user-owner-vikram',
-        name: 'Vikramaditya Singh',
-        email: 'owner@turfgrid.in',
-        phone: '9800011122',
-        role: 'owner',
-        vipMember: false,
-        favoriteSport: 'Football',
-        accountStatus: 'active',
-        verificationStatus: 'verified',
-        businessName: 'Apex Sports Ventures',
-        businessCity: 'Bengaluru',
-        licenseNumber: 'KA-TURF-2026-8841',
-        verificationNote: 'Verified flagship turf partner',
-        salt: 'seed_salt_owner3',
-        passwordHash: cryptoMod.hashPassword('Owner@123', 'seed_salt_owner3'),
-        createdAt: `${threeDaysAgo}T08:00:00`,
-      },
-      {
-        id: 'user-owner-ananya',
-        name: 'Neha Deshmukh',
-        email: 'neha.owner@turfgrid.in',
-        phone: '9811122334',
-        role: 'owner',
-        vipMember: false,
-        favoriteSport: 'Badminton',
-        accountStatus: 'active',
-        verificationStatus: 'verified',
-        businessName: 'Deccan Athletic Collective',
-        businessCity: 'Hyderabad',
-        licenseNumber: 'TS-SPORT-2026-4410',
-        verificationNote: 'Verified indoor court & mat operator',
-        salt: 'seed_salt_neha04',
-        passwordHash: cryptoMod.hashPassword('Owner@123', 'seed_salt_neha04'),
-        createdAt: `${threeDaysAgo}T08:15:00`,
-      },
-      {
-        id: 'user-owner-kabir',
-        name: 'Kabir Malhotra',
-        email: 'kabir.pending@turfgrid.in',
-        phone: '9833344556',
-        role: 'owner',
-        vipMember: false,
-        favoriteSport: 'Kabaddi',
-        accountStatus: 'active',
-        verificationStatus: 'pending',
-        businessName: 'Metro Arena Partners',
-        businessCity: 'Mumbai',
-        licenseNumber: 'MH-CLUB-2026-9912',
-        verificationNote: 'Submitted municipal turf license for inspection',
-        salt: 'seed_salt_kabir5',
-        passwordHash: cryptoMod.hashPassword('Owner@123', 'seed_salt_kabir5'),
-        createdAt: `${yesterday}T10:30:00`,
-      },
-      {
-        id: 'user-admin-platform',
-        name: 'Siddharth Rao (Platform Admin)',
-        email: 'admin@turfgrid.in',
-        phone: '9900099000',
-        role: 'admin',
-        vipMember: false,
-        favoriteSport: 'Football',
-        accountStatus: 'active',
-        verificationStatus: 'verified',
-        businessName: 'TurfGrid Platform Operations',
-        businessCity: 'Bengaluru',
-        licenseNumber: 'PLATFORM-ROOT',
-        verificationNote: '',
-        salt: 'seed_salt_admin6',
-        passwordHash: cryptoMod.hashPassword('Admin@123', 'seed_salt_admin6'),
-        createdAt: `${threeDaysAgo}T07:00:00`,
-      },
-    ];
+    const users = Array.isArray(opts.users)
+      ? opts.users.map((u) => {
+          const nextSalt = u.salt || cryptoMod.generateSalt(16);
+          return {
+            ...u,
+            salt: nextSalt,
+            passwordHash:
+              u.passwordHash ||
+              cryptoMod.hashPassword(u.password || 'ReplacePassword1', nextSalt),
+            createdAt: u.createdAt || `${threeDaysAgo}T09:00:00`,
+          };
+        })
+      : [];
+
+    const userById = new Map(users.map((u) => [u.id, u]));
+    bookings.forEach((b) => {
+      if (b.userId && userById.has(b.userId)) {
+        const u = userById.get(b.userId);
+        b.playerName = u.name || b.playerName;
+        b.playerPhone = u.phone || b.playerPhone;
+      }
+    });
 
     return {
       schemaVersion: 3,
