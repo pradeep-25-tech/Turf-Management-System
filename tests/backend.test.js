@@ -1319,3 +1319,173 @@ test('GET /api/v1/keepalive pings Supabase PostgREST cleanly and /api/v1/health 
     }
   }
 });
+
+test('Google OAuth 2.0 callback links existing accounts, creates customers with backup-password setup, and enforces security checks', async () => {
+  const prevEnv = {
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+    APP_BASE_URL: process.env.APP_BASE_URL,
+  };
+  let ctx = null;
+  let nextProfile = null;
+  const seenGoogleTokenBodies = [];
+
+  try {
+    process.env.GOOGLE_CLIENT_ID = 'google-client-e2e';
+    process.env.GOOGLE_CLIENT_SECRET = 'google-secret-e2e';
+    // Non-loopback APP_BASE_URL should automatically stay on 127.0.0.1 for local loopback requests
+    process.env.APP_BASE_URL = 'https://turfgrid-prod.onrender.com';
+
+    ctx = await startTestServer({
+      rateLimitMax: 40,
+      fetchImpl: async (url, init) => {
+        const urlStr = String(url);
+        if (urlStr === 'https://oauth2.googleapis.com/token') {
+          seenGoogleTokenBodies.push(String(init && init.body ? init.body.toString() : ''));
+          return new Response(JSON.stringify({ access_token: 'mock-google-access-token' }), { status: 200 });
+        }
+        if (urlStr === 'https://openidconnect.googleapis.com/v1/userinfo') {
+          return new Response(JSON.stringify(nextProfile), { status: 200 });
+        }
+        throw new Error(`Unexpected external fetch URL: ${urlStr}`);
+      },
+    });
+
+    async function beginOAuth(redirectHash = '#/') {
+      const res = await fetch(`${ctx.baseUrl}/api/v1/auth/google?redirect=${encodeURIComponent(redirectHash)}`, {
+        redirect: 'manual',
+      });
+      assert.equal(res.status, 302);
+      const locUrl = new URL(res.headers.get('location'));
+      const rawCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      const stateCookie = (rawCookies.find((c) => c.startsWith('tg_oauth_state=')) || '').split(';')[0];
+      assert.ok(stateCookie.startsWith('tg_oauth_state='));
+      return {
+        state: locUrl.searchParams.get('state'),
+        redirectUri: locUrl.searchParams.get('redirect_uri'),
+        stateCookie,
+      };
+    }
+
+    function extractCookies(headers) {
+      const list = typeof headers.getSetCookie === 'function' ? headers.getSetCookie() : [];
+      return list.map((c) => c.split(';')[0]);
+    }
+
+    // 1. New customer Google signup preserves loopback redirect_uri, sets session + flash cookie, and supports initial backup password
+    const init1 = await beginOAuth('#/bookings');
+    assert.equal(init1.redirectUri, `${ctx.baseUrl}/api/v1/auth/google/callback`);
+    nextProfile = {
+      sub: 'google-sub-priya-1',
+      email: 'priya.google@gmail.com',
+      name: 'Priya Google',
+      email_verified: true,
+    };
+    const cb1 = await fetch(
+      `${ctx.baseUrl}/api/v1/auth/google/callback?code=auth-code-priya&state=${encodeURIComponent(init1.state)}`,
+      { redirect: 'manual', headers: { Cookie: init1.stateCookie } }
+    );
+    assert.equal(cb1.status, 302);
+    assert.equal(cb1.headers.get('location'), '/#/bookings');
+    const cookies1 = extractCookies(cb1.headers);
+    const sessionCookie1 = cookies1.find((c) => c.startsWith('tg_session='));
+    assert.ok(sessionCookie1);
+    assert.ok(cookies1.some((c) => c === 'tg_auth_flash=google'));
+    assert.match(seenGoogleTokenBodies[0], /redirect_uri=http%3A%2F%2F127\.0\.0\.1/);
+
+    const sessRes1 = await fetch(`${ctx.baseUrl}/api/v1/auth/session`, { headers: { Cookie: sessionCookie1 } });
+    const sessJson1 = await sessRes1.json();
+    assert.equal(sessJson1.authenticated, true);
+    assert.equal(sessJson1.user.email, 'priya.google@gmail.com');
+    assert.equal(sessJson1.user.role, 'customer');
+    assert.equal(sessJson1.user.authProvider, 'google');
+    assert.equal(sessJson1.user.emailVerified, true);
+    assert.equal(sessJson1.user.hasLocalPassword, false);
+
+    // Email password login before setting backup password gives helpful Google hint
+    const earlyPwLogin = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'priya.google@gmail.com',
+      password: 'AnyPassword1',
+    });
+    assert.equal(earlyPwLogin.status, 401);
+    assert.match(earlyPwLogin.data.error, /Continue with Google/i);
+
+    // Authenticated Google user can set initial backup password without currentPassword
+    const setPwRes = await fetch(`${ctx.baseUrl}/api/v1/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sessionCookie1 },
+      body: JSON.stringify({ currentPassword: '', newPassword: 'PriyaBackup99' }),
+    });
+    assert.equal(setPwRes.status, 200);
+    const setPwJson = await setPwRes.json();
+    assert.equal(setPwJson.user.hasLocalPassword, true);
+
+    // Once set, changing password again requires currentPassword, and email login works
+    const blockedChange = await fetch(`${ctx.baseUrl}/api/v1/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: sessionCookie1 },
+      body: JSON.stringify({ currentPassword: '', newPassword: 'AnotherPass88' }),
+    });
+    assert.equal(blockedChange.status, 400);
+
+    const localLoginAfter = await ctx.apiFetch('POST', '/api/v1/auth/login', {
+      email: 'priya.google@gmail.com',
+      password: 'PriyaBackup99',
+    });
+    assert.equal(localLoginAfter.status, 200);
+
+    // 2. Existing verified Turf Owner links seamlessly and retains role: 'owner'
+    const initOwner = await beginOAuth('#/owner');
+    nextProfile = {
+      sub: 'google-sub-vikram-owner',
+      email: 'owner@turfgrid.in',
+      name: 'Vikramaditya Singh',
+      email_verified: true,
+    };
+    const cbOwner = await fetch(
+      `${ctx.baseUrl}/api/v1/auth/google/callback?code=auth-code-owner&state=${encodeURIComponent(initOwner.state)}`,
+      { redirect: 'manual', headers: { Cookie: initOwner.stateCookie } }
+    );
+    assert.equal(cbOwner.status, 302);
+    assert.equal(cbOwner.headers.get('location'), '/#/owner');
+    const ownerSession = extractCookies(cbOwner.headers).find((c) => c.startsWith('tg_session='));
+    const ownerMe = await fetch(`${ctx.baseUrl}/api/v1/auth/session`, { headers: { Cookie: ownerSession } });
+    const ownerMeJson = await ownerMe.json();
+    assert.equal(ownerMeJson.user.role, 'owner');
+    assert.equal(ownerMeJson.user.verificationStatus, 'verified');
+
+    // 3. Rejection paths: unverified email, suspended account, cancelled OAuth, and invalid state
+    const initUnver = await beginOAuth('#/');
+    nextProfile = { sub: 'google-sub-unver', email: 'unver@gmail.com', email_verified: false };
+    const cbUnver = await fetch(
+      `${ctx.baseUrl}/api/v1/auth/google/callback?code=c1&state=${encodeURIComponent(initUnver.state)}`,
+      { redirect: 'manual', headers: { Cookie: initUnver.stateCookie } }
+    );
+    assert.match(cbUnver.headers.get('location') || '', /auth_error=.*verified/i);
+
+    ctx.turfDb.db.prepare("UPDATE users SET account_status = 'suspended' WHERE email = ?").run('priya.google@gmail.com');
+    const initSusp = await beginOAuth('#/');
+    nextProfile = { sub: 'google-sub-priya-1', email: 'priya.google@gmail.com', email_verified: true };
+    const cbSusp = await fetch(
+      `${ctx.baseUrl}/api/v1/auth/google/callback?code=c2&state=${encodeURIComponent(initSusp.state)}`,
+      { redirect: 'manual', headers: { Cookie: initSusp.stateCookie } }
+    );
+    assert.match(cbSusp.headers.get('location') || '', /auth_error=.*suspended/i);
+
+    const cbCancel = await fetch(`${ctx.baseUrl}/api/v1/auth/google/callback?error=access_denied`, {
+      redirect: 'manual',
+    });
+    assert.match(cbCancel.headers.get('location') || '', /auth_error=.*cancelled/i);
+
+    const cbBadState = await fetch(`${ctx.baseUrl}/api/v1/auth/google/callback?code=c3&state=tampered`, {
+      redirect: 'manual',
+    });
+    assert.match(cbBadState.headers.get('location') || '', /auth_error=.*Invalid/i);
+  } finally {
+    if (ctx) await ctx.close();
+    for (const key of Object.keys(prevEnv)) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key];
+    }
+  }
+});

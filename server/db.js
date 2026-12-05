@@ -44,6 +44,7 @@ class TurfDb {
         email_verified INTEGER NOT NULL DEFAULT 1,
         auth_provider TEXT NOT NULL DEFAULT 'local',
         google_sub TEXT DEFAULT '',
+        has_local_password INTEGER NOT NULL DEFAULT 1,
         failed_login_attempts INTEGER NOT NULL DEFAULT 0,
         locked_until INTEGER NOT NULL DEFAULT 0,
         last_login_at TEXT DEFAULT '',
@@ -373,6 +374,9 @@ class TurfDb {
     if (!userCols.has('google_sub')) {
       this.db.exec("ALTER TABLE users ADD COLUMN google_sub TEXT DEFAULT ''");
     }
+    if (!userCols.has('has_local_password')) {
+      this.db.exec('ALTER TABLE users ADD COLUMN has_local_password INTEGER NOT NULL DEFAULT 1');
+    }
     if (!userCols.has('failed_login_attempts')) {
       this.db.exec('ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0');
     }
@@ -618,6 +622,7 @@ function mapUserRow(row, includeSecrets) {
     verificationNote: row.verification_note || '',
     emailVerified: row.email_verified === undefined ? true : Boolean(row.email_verified),
     authProvider: row.auth_provider || 'local',
+    hasLocalPassword: row.has_local_password === undefined ? true : Boolean(row.has_local_password),
     lastLoginAt: row.last_login_at || '',
     createdAt: row.created_at,
   };

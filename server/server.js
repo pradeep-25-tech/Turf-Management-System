@@ -106,6 +106,35 @@ function createTurfServer(options) {
     }
   }
 
+  function resolveOAuthOrigin(req) {
+    const proto = authSec.isRequestSecure(req) ? 'https' : 'http';
+    const rawHost = String((req.headers && (req.headers['x-forwarded-host'] || req.headers.host)) || '127.0.0.1:8787')
+      .split(',')[0]
+      .trim();
+    const reqOrigin = `${proto}://${rawHost}`;
+    const configured = String(process.env.APP_BASE_URL || '').trim().replace(/\/+$/, '');
+    if (!configured) return reqOrigin;
+    try {
+      const reqHostname = new URL(reqOrigin).hostname.toLowerCase();
+      const cfgHostname = new URL(configured).hostname.toLowerCase();
+      const isLoopback = (h) => h === '127.0.0.1' || h === 'localhost' || h === '[::1]' || h === '::1';
+      if (isLoopback(reqHostname) && !isLoopback(cfgHostname)) {
+        return reqOrigin;
+      }
+    } catch (_err) {
+      return reqOrigin;
+    }
+    return configured;
+  }
+
+  function sanitizeOAuthRedirectHash(rawRedirect) {
+    const candidate = String(rawRedirect || '#/').trim().slice(0, 240);
+    if (/^#[A-Za-z0-9/_?&=%.-]*$/.test(candidate)) {
+      return candidate || '#/';
+    }
+    return '#/';
+  }
+
   function getClientIp(req) {
     const fwd = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
     return fwd || (req.socket && req.socket.remoteAddress) || 'local';
@@ -705,11 +734,10 @@ function createTurfServer(options) {
       if (!clientId || !clientSecret) {
         return sendJson(res, 501, { error: 'Google OAuth is not configured on this server yet.' });
       }
-      const proto = authSec.isRequestSecure(req) ? 'https' : 'http';
-      const baseOrigin = String(process.env.APP_BASE_URL || `${proto}://${req.headers.host || '127.0.0.1:8787'}`).replace(/\/+$/, '');
+      const baseOrigin = resolveOAuthOrigin(req);
       const callbackUrl = `${baseOrigin}/api/v1/auth/google/callback`;
-      const redirectHash = String(urlObj.searchParams.get('redirect') || '#/').slice(0, 120);
-      const stateJwt = authSec.signOAuthState({ redirect: redirectHash });
+      const redirectHash = sanitizeOAuthRedirectHash(urlObj.searchParams.get('redirect'));
+      const stateJwt = authSec.signOAuthState({ redirect: redirectHash, redirectUri: callbackUrl });
       const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
       authUrl.searchParams.set('client_id', clientId);
       authUrl.searchParams.set('redirect_uri', callbackUrl);
@@ -726,7 +754,7 @@ function createTurfServer(options) {
       res.writeHead(302, {
         Location: authUrl.toString(),
         'Set-Cookie': stateCookie,
-        ...getSecurityHeaders(),
+        ...getSecurityHeaders(req),
       });
       res.end();
       return;
@@ -735,6 +763,7 @@ function createTurfServer(options) {
     if (pathname === '/api/v1/auth/google/callback' && method === 'GET') {
       const clientId = String(process.env.GOOGLE_CLIENT_ID || '').trim();
       const clientSecret = String(process.env.GOOGLE_CLIENT_SECRET || '').trim();
+      const fetchFn = opts.fetchImpl || fetch;
       const clearOAuthCookie = authSec.buildClearSessionCookie({
         isSecure: authSec.isRequestSecure(req),
         cookieName: 'tg_oauth_state',
@@ -743,7 +772,7 @@ function createTurfServer(options) {
         res.writeHead(302, {
           Location: `/#/?auth_error=${encodeURIComponent(errMsg)}`,
           'Set-Cookie': clearOAuthCookie,
-          ...getSecurityHeaders(),
+          ...getSecurityHeaders(req),
         });
         res.end();
       };
@@ -761,12 +790,10 @@ function createTurfServer(options) {
         return redirectWithError('Invalid or expired Google OAuth session state.');
       }
 
-      const proto = authSec.isRequestSecure(req) ? 'https' : 'http';
-      const baseOrigin = String(process.env.APP_BASE_URL || `${proto}://${req.headers.host || '127.0.0.1:8787'}`).replace(/\/+$/, '');
-      const callbackUrl = `${baseOrigin}/api/v1/auth/google/callback`;
+      const callbackUrl = verifiedState.redirectUri || `${resolveOAuthOrigin(req)}/api/v1/auth/google/callback`;
 
       try {
-        const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+        const tokenRes = await fetchFn('https://oauth2.googleapis.com/token', {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
@@ -782,7 +809,7 @@ function createTurfServer(options) {
           return redirectWithError('Unable to verify Google authorization code.');
         }
 
-        const profileRes = await fetch('https://openidconnect.googleapis.com/v1/userinfo', {
+        const profileRes = await fetchFn('https://openidconnect.googleapis.com/v1/userinfo', {
           headers: { Authorization: `Bearer ${tokenJson.access_token}` },
         });
         const gUser = await profileRes.json();
@@ -805,7 +832,7 @@ function createTurfServer(options) {
           row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(row.id);
         } else {
           const { salt, hash } = authSec.hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
-          const userId = `user-customer-${Date.now()}`;
+          const userId = `user-customer-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
           const nowIso = new Date().toISOString();
           const cleanName = String(gUser.name || cleanEmail.split('@')[0] || 'TurfGrid Player').trim().slice(0, 60);
           turfDb.db
@@ -813,19 +840,22 @@ function createTurfServer(options) {
               INSERT INTO users (
                 id, name, email, phone, role, vip_member, favorite_sport,
                 account_status, verification_status, business_name, business_city, license_number, verification_note,
-                salt, password_hash, email_verified, auth_provider, google_sub, created_at
-              ) VALUES (?, ?, ?, ?, 'customer', 0, 'Football', 'active', 'none', '', '', '', '', ?, ?, 1, 'google', ?, ?)
+                salt, password_hash, email_verified, auth_provider, google_sub, has_local_password, created_at
+              ) VALUES (?, ?, ?, ?, 'customer', 0, 'Football', 'active', 'none', '', '', '', '', ?, ?, 1, 'google', ?, 0, ?)
             `)
             .run(userId, cleanName, cleanEmail, '9000000000', salt, hash, gUser.sub, nowIso);
           row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
         }
 
         const { cookieHeader } = issueAuthSession(req, row, { rememberMe: true });
-        const destHash = verifiedState.redirect && verifiedState.redirect.startsWith('#') ? verifiedState.redirect : '#/';
+        const flashCookie = `tg_auth_flash=google; Path=/; Max-Age=60; SameSite=Lax${
+          authSec.isRequestSecure(req) ? '; Secure' : ''
+        }`;
+        const destHash = sanitizeOAuthRedirectHash(verifiedState.redirect);
         res.writeHead(302, {
           Location: `/${destHash}`,
-          'Set-Cookie': [cookieHeader, clearOAuthCookie],
-          ...getSecurityHeaders(),
+          'Set-Cookie': [cookieHeader, clearOAuthCookie, flashCookie],
+          ...getSecurityHeaders(req),
         });
         res.end();
         return;
@@ -868,6 +898,11 @@ function createTurfServer(options) {
           turfDb.db
             .prepare('UPDATE users SET failed_login_attempts = ?, locked_until = ? WHERE id = ?')
             .run(nextAttempts >= 5 ? 0 : nextAttempts, lockUntil, row.id);
+        }
+        if (row && Number(row.has_local_password) === 0 && row.auth_provider === 'google') {
+          return sendJson(res, 401, {
+            error: 'This account uses Google Sign-In. Click "Continue with Google" or use Forgot password to create a local password.',
+          });
         }
         return sendJson(res, 401, { error: 'Invalid email or password.' });
       }
@@ -1095,7 +1130,7 @@ function createTurfServer(options) {
       const { salt, hash } = authSec.hashPasswordScrypt(newPassword);
       const targetUser = turfDb.db.prepare('SELECT id FROM users WHERE email = ?').get(email);
       turfDb.db
-        .prepare('UPDATE users SET salt = ?, password_hash = ?, failed_login_attempts = 0, locked_until = 0 WHERE email = ?')
+        .prepare('UPDATE users SET salt = ?, password_hash = ?, has_local_password = 1, failed_login_attempts = 0, locked_until = 0 WHERE email = ?')
         .run(salt, hash, email);
       turfDb.db.prepare('DELETE FROM password_resets WHERE email = ?').run(email);
       if (targetUser) revokeUserSessions(targetUser.id, null);
@@ -1123,7 +1158,8 @@ function createTurfServer(options) {
       if (!user) return sendJson(res, 401, { error: 'Authentication required.' });
       const body = await readBody(req);
       const row = turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(user.id);
-      if (!authSec.verifyPasswordScrypt(body.currentPassword || '', row.salt, row.password_hash)) {
+      const hasLocalPw = row.has_local_password === undefined ? true : Boolean(row.has_local_password);
+      if (hasLocalPw && !authSec.verifyPasswordScrypt(body.currentPassword || '', row.salt, row.password_hash)) {
         return sendJson(res, 400, { error: 'Current password is incorrect.' });
       }
       const newPassword = String(body.newPassword || '');
@@ -1131,9 +1167,12 @@ function createTurfServer(options) {
         return sendJson(res, 400, { error: 'Password must be 8+ chars with a letter and a number.' });
       }
       const { salt, hash } = authSec.hashPasswordScrypt(newPassword);
-      turfDb.db.prepare('UPDATE users SET salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, user.id);
+      turfDb.db
+        .prepare('UPDATE users SET salt = ?, password_hash = ?, has_local_password = 1 WHERE id = ?')
+        .run(salt, hash, user.id);
       revokeUserSessions(user.id, authCtx ? authCtx.sid : null);
-      return sendJson(res, 200, { ok: true });
+      const updatedUser = mapUserRow(turfDb.db.prepare('SELECT * FROM users WHERE id = ?').get(user.id), false);
+      return sendJson(res, 200, { ok: true, user: updatedUser });
     }
 
     // BOOTSTRAP & PUBLIC EXPLORE DATA
@@ -2832,7 +2871,17 @@ if (require.main === module) {
 
     const { server, turfDb, backupScheduler } = createTurfServer({ dbPath: resolvedDbPath });
     server.listen(port, host, () => {
+      const googleReady = Boolean(
+        String(process.env.GOOGLE_CLIENT_ID || '').trim() && String(process.env.GOOGLE_CLIENT_SECRET || '').trim()
+      );
       console.log(`TurfGrid Cloud Server listening on http://${host === '0.0.0.0' ? '127.0.0.1' : host}:${port}`);
+      console.log(
+        `[Auth] Google OAuth 2.0 ${
+          googleReady
+            ? 'enabled (Continue with Google active)'
+            : 'disabled (add GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in .env to enable Continue with Google)'
+        }`
+      );
     });
 
     const shutdown = async (signal) => {

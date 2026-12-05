@@ -79,16 +79,26 @@ All starter account names, emails, mobile numbers, passwords, and business detai
 
 > Recommended for zero-touch deployments: **Gmail SMTP** does not purge accounts for low seasonal email traffic, whereas free [Brevo](https://www.brevo.com) accounts risk inactivity suspension/deletion after ~4 months without sends (Brevo remains available via `BREVO_API_KEY` + `BREVO_SENDER_EMAIL`).
 
-### Option 2: Free "Continue with Google" OAuth 2.0 Sign-In ($0)
-1. Go to [Google Cloud Console](https://console.cloud.google.com) → **APIs & Services → Credentials → Create Credentials → OAuth client ID** (Web application).
-2. Add **Authorized redirect URI**:
-   - Local test: `http://127.0.0.1:8787/api/v1/auth/google/callback`
-   - Live Render: `https://<your-app>.onrender.com/api/v1/auth/google/callback`
-3. Copy the Client ID & Secret into Render → **Environment**:
+### Option 2: Free "Continue with Google" OAuth 2.0 Sign-In ($0, No Credit Card Needed)
+1. Go to [Google Cloud Console](https://console.cloud.google.com) and create/select a project.
+2. Open **APIs & Services → OAuth consent screen**:
+   - Choose **External** → enter App Name (`TurfGrid`), User Support Email, and Developer Email.
+   - Under **Scopes**, ensure only basic non-sensitive scopes are included (`openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile`).
+   - Either add Gmail test addresses under **Test users** (or click **Publish App** under Audience so any public player can sign in without Google verification wait since only non-sensitive scopes are used).
+3. Open **APIs & Services → Credentials → + Create Credentials → OAuth client ID** → Application type **Web application**:
+   - Add **Authorized JavaScript origins**:
+     - `http://127.0.0.1:8787`
+     - `http://localhost:8787`
+     - `https://<your-app>.onrender.com`
+   - Add **Authorized redirect URIs**:
+     - `http://127.0.0.1:8787/api/v1/auth/google/callback`
+     - `http://localhost:8787/api/v1/auth/google/callback`
+     - `https://<your-app>.onrender.com/api/v1/auth/google/callback`
+4. Paste the Client ID & Client Secret into **`.env`** (locally) and Render → **Environment** (production):
    - `GOOGLE_CLIENT_ID` = `<your-client-id>`
    - `GOOGLE_CLIENT_SECRET` = `<your-client-secret>`
-   - `APP_BASE_URL` = `https://<your-app>.onrender.com`
-4. TurfGrid automatically enables the **"Continue with Google"** button inside the Sign In / Create Account modal!
+   - `APP_BASE_URL` = `https://<your-app>.onrender.com` *(Render production only; local loopback automatically resolves to `127.0.0.1:8787` or `localhost:8787`)*
+5. Restart TurfGrid — **"Continue with Google"** automatically appears in **Sign In** and **Create Account** for instant Customer sign-in and automatic linking of existing Owner/Admin emails.
 
 ---
 

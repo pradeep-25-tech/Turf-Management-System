@@ -49,7 +49,7 @@
 
     if (typeof auth.getProviders === 'function') {
       try {
-        providers = await auth.getProviders();
+        providers = await auth.getProviders(true);
       } catch (_err) {
         providers = { googleEnabled: false, mailerConfigured: false };
       }
@@ -75,6 +75,9 @@
               ${GOOGLE_SVG}
               <span>Continue with Google</span>
             </a>
+            <div style="font-size:0.72rem; color:var(--text-muted); text-align:center; margin-top:-0.5rem;">
+              Instant customer sign-in · Existing Owners &amp; Admins link automatically
+            </div>
             <div class="auth-divider"><span>or sign in with email</span></div>
           ` : ''}
           <form id="auth-signin-form" style="display:flex; flex-direction:column; gap:0.82rem;">
@@ -117,6 +120,9 @@
               ${GOOGLE_SVG}
               <span>Continue with Google</span>
             </a>
+            <div style="font-size:0.72rem; color:var(--text-muted); text-align:center; margin-top:-0.5rem;">
+              Creates a verified Customer account in one click
+            </div>
             <div class="auth-divider"><span>or register with email</span></div>
           ` : ''}
           <form id="auth-signup-form" style="display:flex; flex-direction:column; gap:0.75rem;">

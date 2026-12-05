@@ -133,6 +133,9 @@
                   <label class="field">
                     <span class="field-label">Mobile Number (+91) *</span>
                     <input type="tel" class="input mono" id="prof-phone" value="${dom.escapeHtml(user.phone)}" maxlength="10" pattern="[0-9]{10}" required />
+                    ${user.authProvider === 'google' && user.phone === '9000000000'
+                      ? '<span style="font-size:0.72rem; color:var(--text-amber);">Update with your real 10-digit mobile for booking &amp; WhatsApp alerts.</span>'
+                      : ''}
                   </label>
                   <label class="field">
                     <span class="field-label">Primary Sport</span>
@@ -146,17 +149,28 @@
             </section>
 
             <section class="surface-card" style="padding:1.4rem;">
-              <h2 style="font-size:1.2rem; margin-bottom:1rem;">Change Password</h2>
+              <h2 style="font-size:1.2rem; margin-bottom:0.35rem;">
+                ${user.authProvider === 'google' && user.hasLocalPassword === false
+                  ? 'Set Backup Local Password'
+                  : 'Change Password'}
+              </h2>
+              ${user.authProvider === 'google' && user.hasLocalPassword === false
+                ? '<p style="font-size:0.8rem; color:var(--text-secondary); margin-bottom:0.85rem;">Optional: create a backup password so you can also sign in with your email address.</p>'
+                : ''}
               <form id="profile-pw-form" style="display:flex; flex-direction:column; gap:0.85rem;">
-                <label class="field">
-                  <span class="field-label">Current Password *</span>
-                  <input type="password" class="input" id="prof-curr-pw" required />
-                </label>
+                ${user.authProvider === 'google' && user.hasLocalPassword === false ? '' : `
+                  <label class="field">
+                    <span class="field-label">Current Password *</span>
+                    <input type="password" class="input" id="prof-curr-pw" required />
+                  </label>
+                `}
                 <label class="field">
                   <span class="field-label">New Password (8+ chars, letter &amp; number) *</span>
                   <input type="password" class="input" id="prof-new-pw" required />
                 </label>
-                <button type="submit" class="btn btn-secondary" style="align-self:flex-start;">Update Password</button>
+                <button type="submit" class="btn btn-secondary" style="align-self:flex-start;">
+                  ${user.authProvider === 'google' && user.hasLocalPassword === false ? 'Set Local Password' : 'Update Password'}
+                </button>
               </form>
             </section>
 
@@ -254,12 +268,19 @@
     rootEl.querySelector('#profile-pw-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await auth.changePassword(user.id, {
-          currentPassword: rootEl.querySelector('#prof-curr-pw').value,
+        const currInput = rootEl.querySelector('#prof-curr-pw');
+        const pwRes = await auth.changePassword(user.id, {
+          currentPassword: currInput ? currInput.value : '',
           newPassword: rootEl.querySelector('#prof-new-pw').value,
         });
+        if (pwRes && typeof pwRes === 'object' && pwRes.id) {
+          store.setCurrentUser(pwRes);
+        }
         rootEl.querySelector('#profile-pw-form').reset();
         dom.showToast('Password updated securely.', 'success');
+        if (pwRes && typeof pwRes === 'object' && pwRes.id) {
+          renderProfileView(rootEl, query);
+        }
       } catch (err) {
         dom.showToast(err.message, 'error');
       }

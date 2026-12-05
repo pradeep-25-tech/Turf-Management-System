@@ -448,11 +448,11 @@
       async changePassword(userId, { currentPassword, newPassword }) {
         validatePasswordPolicy(newPassword);
         if (isRemoteAuthMode()) {
-          await authFetch('POST', '/api/v1/auth/change-password', {
+          const res = await authFetch('POST', '/api/v1/auth/change-password', {
             currentPassword,
             newPassword,
           });
-          return true;
+          return res && res.user ? sanitizeUser(res.user) : true;
         }
         const db = await adapter.fetchSnapshot();
         const user = (db.users || []).find((u) => u.id === userId);

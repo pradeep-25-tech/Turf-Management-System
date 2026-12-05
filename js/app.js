@@ -224,6 +224,10 @@
       const user = await auth.getSessionUser();
       if (user) {
         store.setCurrentUser(user);
+        if (typeof document !== 'undefined' && /(?:^|;\s*)tg_auth_flash=google(?:;|$)/.test(document.cookie || '')) {
+          document.cookie = 'tg_auth_flash=; Path=/; Max-Age=0; SameSite=Lax';
+          dom.showToast(`Welcome, ${user.name}! Signed in with Google.`, 'success');
+        }
       }
     } catch (_err) {
       // Proceed cleanly as unauthenticated guest
