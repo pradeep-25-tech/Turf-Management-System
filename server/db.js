@@ -157,6 +157,13 @@ class TurfDb {
         custom_tag TEXT DEFAULT '',
         gate_payment_method TEXT DEFAULT '',
         platform_fee INTEGER NOT NULL DEFAULT 0,
+        captured_amount INTEGER NOT NULL DEFAULT 0,
+        refund_amount INTEGER NOT NULL DEFAULT 0,
+        refund_id TEXT DEFAULT '',
+        refund_status TEXT NOT NULL DEFAULT 'none',
+        refund_policy TEXT DEFAULT '',
+        refund_note TEXT DEFAULT '',
+        refunded_at TEXT DEFAULT '',
         created_at TEXT NOT NULL,
         cancelled_at TEXT
       );
@@ -312,8 +319,14 @@ class TurfDb {
         currency TEXT NOT NULL DEFAULT 'INR',
         status TEXT NOT NULL DEFAULT 'created',
         provider TEXT NOT NULL DEFAULT 'standard_verified',
+        payment_id TEXT DEFAULT '',
+        captured_amount INTEGER NOT NULL DEFAULT 0,
+        refund_id TEXT DEFAULT '',
+        refund_status TEXT NOT NULL DEFAULT 'none',
+        refund_amount INTEGER NOT NULL DEFAULT 0,
         payload_json TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        updated_at TEXT DEFAULT ''
       );
 
       CREATE TABLE IF NOT EXISTS uploaded_media (
@@ -404,6 +417,47 @@ class TurfDb {
     }
     if (!bookingCols.has('platform_fee')) {
       this.db.exec('ALTER TABLE bookings ADD COLUMN platform_fee INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!bookingCols.has('captured_amount')) {
+      this.db.exec('ALTER TABLE bookings ADD COLUMN captured_amount INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!bookingCols.has('refund_amount')) {
+      this.db.exec('ALTER TABLE bookings ADD COLUMN refund_amount INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!bookingCols.has('refund_id')) {
+      this.db.exec("ALTER TABLE bookings ADD COLUMN refund_id TEXT DEFAULT ''");
+    }
+    if (!bookingCols.has('refund_status')) {
+      this.db.exec("ALTER TABLE bookings ADD COLUMN refund_status TEXT NOT NULL DEFAULT 'none'");
+    }
+    if (!bookingCols.has('refund_policy')) {
+      this.db.exec("ALTER TABLE bookings ADD COLUMN refund_policy TEXT DEFAULT ''");
+    }
+    if (!bookingCols.has('refund_note')) {
+      this.db.exec("ALTER TABLE bookings ADD COLUMN refund_note TEXT DEFAULT ''");
+    }
+    if (!bookingCols.has('refunded_at')) {
+      this.db.exec("ALTER TABLE bookings ADD COLUMN refunded_at TEXT DEFAULT ''");
+    }
+
+    const payCols = new Set(this.db.prepare("PRAGMA table_info('payment_orders')").all().map((c) => c.name));
+    if (!payCols.has('payment_id')) {
+      this.db.exec("ALTER TABLE payment_orders ADD COLUMN payment_id TEXT DEFAULT ''");
+    }
+    if (!payCols.has('captured_amount')) {
+      this.db.exec('ALTER TABLE payment_orders ADD COLUMN captured_amount INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!payCols.has('refund_id')) {
+      this.db.exec("ALTER TABLE payment_orders ADD COLUMN refund_id TEXT DEFAULT ''");
+    }
+    if (!payCols.has('refund_status')) {
+      this.db.exec("ALTER TABLE payment_orders ADD COLUMN refund_status TEXT NOT NULL DEFAULT 'none'");
+    }
+    if (!payCols.has('refund_amount')) {
+      this.db.exec('ALTER TABLE payment_orders ADD COLUMN refund_amount INTEGER NOT NULL DEFAULT 0');
+    }
+    if (!payCols.has('updated_at')) {
+      this.db.exec("ALTER TABLE payment_orders ADD COLUMN updated_at TEXT DEFAULT ''");
     }
 
     const reviewCols = new Set(this.db.prepare("PRAGMA table_info('reviews')").all().map((c) => c.name));
@@ -529,6 +583,18 @@ function mapBookingRow(row) {
     customTag: row.custom_tag || '',
     gatePaymentMethod: row.gate_payment_method || '',
     platformFee: Number(row.platform_fee || 0),
+    capturedAmount:
+      Number(row.captured_amount || 0) > 0
+        ? Number(row.captured_amount)
+        : row.source === 'walk-in'
+          ? 0
+          : Number(row.payable_now || 0),
+    refundAmount: Number(row.refund_amount || 0),
+    refundId: row.refund_id || '',
+    refundStatus: row.refund_status || 'none',
+    refundPolicy: row.refund_policy || '',
+    refundNote: row.refund_note || '',
+    refundedAt: row.refunded_at || undefined,
     createdAt: row.created_at,
     cancelledAt: row.cancelled_at || undefined,
   };

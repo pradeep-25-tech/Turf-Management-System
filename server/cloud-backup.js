@@ -1,40 +1,88 @@
 /**
- * Optional Zero-Dependency Cloud SQLite Snapshot Backup & Restore.
+ * Optional Zero-Dependency Cloud SQLite Snapshot Backup & Public Object Media Storage.
  * Uses Supabase Storage REST API via Node 24 built-in fetch when
- * SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided, preventing
- * data loss on free stateless PaaS tiers (e.g. Render Free Web Service).
+ * SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided.
  */
 'use strict';
 
 const fs = require('node:fs');
 const path = require('node:path');
 
+const ensuredMediaBuckets = new Set();
+
 function getCloudBackupConfig() {
   const url = String(process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const serviceKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   const bucket = String(process.env.SUPABASE_BACKUP_BUCKET || 'turfgrid-db').trim();
+  const mediaBucket = String(process.env.SUPABASE_MEDIA_BUCKET || 'turfgrid-media').trim();
   const objectName = String(process.env.SUPABASE_BACKUP_OBJECT || 'turfgrid.db').trim();
   return {
     enabled: Boolean(url && serviceKey),
     url,
     serviceKey,
     bucket,
+    mediaBucket,
     objectName,
   };
 }
 
-async function ensureBucketExists(cfg) {
-  const res = await fetch(`${cfg.url}/storage/v1/bucket`, {
+async function ensureBucketExists(cfg, bucketName, options) {
+  const opts = options || {};
+  const targetBucket = bucketName || cfg.bucket;
+  const fetchFn = opts.fetchFn || fetch;
+  const res = await fetchFn(`${cfg.url}/storage/v1/bucket`, {
     method: 'POST',
     headers: {
       apikey: cfg.serviceKey,
       Authorization: `Bearer ${cfg.serviceKey}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ id: cfg.bucket, name: cfg.bucket, public: false }),
+    body: JSON.stringify({ id: targetBucket, name: targetBucket, public: Boolean(opts.isPublic) }),
   });
-  // 200 created or 409 already exists are both fine
+  // 200 created or 409 already exists are both valid
   return res.ok || res.status === 409;
+}
+
+async function uploadMediaObject({ mediaId, mimeType, buffer, fetchFn }) {
+  const cfg = getCloudBackupConfig();
+  if (!cfg.enabled) return null;
+
+  const activeFetch = fetchFn || fetch;
+  const cacheKey = `${cfg.url}|${cfg.mediaBucket}`;
+  if (!ensuredMediaBuckets.has(cacheKey)) {
+    const okBucket = await ensureBucketExists(cfg, cfg.mediaBucket, { isPublic: true, fetchFn: activeFetch });
+    if (okBucket) ensuredMediaBuckets.add(cacheKey);
+  }
+
+  const cleanId = encodeURIComponent(String(mediaId));
+  const uploadEndpoint = `${cfg.url}/storage/v1/object/${encodeURIComponent(cfg.mediaBucket)}/${cleanId}`;
+  const doUpload = () =>
+    activeFetch(uploadEndpoint, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.serviceKey,
+        Authorization: `Bearer ${cfg.serviceKey}`,
+        'Content-Type': mimeType || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: buffer,
+    });
+
+  let res = await doUpload();
+  if (res.status === 404) {
+    ensuredMediaBuckets.delete(cacheKey);
+    await ensureBucketExists(cfg, cfg.mediaBucket, { isPublic: true, fetchFn: activeFetch });
+    res = await doUpload();
+  }
+  if (!res.ok) {
+    throw new Error(`Cloud media storage upload failed (${res.status}).`);
+  }
+
+  return {
+    storage: 'supabase',
+    bucket: cfg.mediaBucket,
+    url: `${cfg.url}/storage/v1/object/public/${encodeURIComponent(cfg.mediaBucket)}/${cleanId}`,
+  };
 }
 
 async function restoreDatabaseIfAvailable(dbPath) {
@@ -79,7 +127,7 @@ function createBackupScheduler(turfDb) {
     running = true;
     const tmpPath = `${turfDb.dbPath}.snapshot.tmp`;
     try {
-      await ensureBucketExists(cfg);
+      await ensureBucketExists(cfg, cfg.bucket, { isPublic: false });
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
       const safeSqlPath = tmpPath.replace(/'/g, "''");
       turfDb.db.exec(`VACUUM INTO '${safeSqlPath}';`);
@@ -135,6 +183,8 @@ function createBackupScheduler(turfDb) {
 
 module.exports = {
   getCloudBackupConfig,
+  ensureBucketExists,
+  uploadMediaObject,
   restoreDatabaseIfAvailable,
   createBackupScheduler,
 };

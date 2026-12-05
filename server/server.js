@@ -16,7 +16,7 @@ const { TurfDb, mapTurfRow, mapBookingRow, mapUserRow, mapReviewRow } = require(
 const authSec = require('./auth.js');
 const mailer = require('./mailer.js');
 const { seedDatabaseIfEmpty, resetDatabase } = require('./seed.js');
-const { restoreDatabaseIfAvailable, createBackupScheduler } = require('./cloud-backup.js');
+const { restoreDatabaseIfAvailable, createBackupScheduler, uploadMediaObject } = require('./cloud-backup.js');
 
 if (require.main === module && typeof process.loadEnvFile === 'function') {
   const envFile = path.resolve(__dirname, '..', '.env');
@@ -319,6 +319,44 @@ function createTurfServer(options) {
       );
   }
 
+  async function issueRazorpayRefund({ paymentId, amountInr, bookingId, policy }) {
+    const keyId = String(process.env.RAZORPAY_KEY_ID || '').trim();
+    const keySecret = String(process.env.RAZORPAY_KEY_SECRET || '').trim();
+    if (!keyId || !keySecret || !paymentId) return null;
+
+    const authToken = Buffer.from(`${keyId}:${keySecret}`).toString('base64');
+    const fetchFn = opts.fetchImpl || fetch;
+    const resp = await fetchFn(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/refund`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${authToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: Math.max(100, Math.round(Number(amountInr) * 100)),
+          speed: 'normal',
+          notes: { bookingId, policy },
+        }),
+      }
+    );
+    let payload = {};
+    try {
+      payload = await resp.json();
+    } catch (_err) {
+      payload = {};
+    }
+    if (!resp.ok || !payload.id) {
+      const errMsg = (payload && payload.error && payload.error.description) || `Razorpay refund HTTP ${resp.status}`;
+      throw new Error(errMsg);
+    }
+    return {
+      id: String(payload.id),
+      status: payload.status === 'processed' ? 'refunded' : 'pending',
+    };
+  }
+
   function loadSnapshotData(user, options) {
     const opts = options || {};
     turfDb.purgeExpiredHolds();
@@ -447,7 +485,7 @@ function createTurfServer(options) {
       .all(turf.id, dateStr, Date.now());
     const holdByHour = new Map(holdRows.map((h) => [Number(h.slot_hour), h.user_id]));
 
-    const matrix = pricing.buildSlotMatrix(turf, dateStr, syntheticBookings, blockedRows, nowDate);
+    const matrix = pricing.buildSlotMatrix(turf, dateStr, syntheticBookings, blockedRows, nowDate || opts.refDate);
     return matrix.map((slot) => {
       if (slot.status === 'available' && holdByHour.has(slot.hour)) {
         const holderId = holdByHour.get(slot.hour);
@@ -1228,10 +1266,78 @@ function createTurfServer(options) {
       } catch (_err) {
         return sendJson(res, 400, { error: 'Invalid webhook payload.' });
       }
-      const orderId = eventPayload?.payload?.payment?.entity?.order_id;
-      if (orderId) {
-        const nextStatus = eventPayload.event === 'payment.failed' ? 'failed' : 'verified';
-        turfDb.db.prepare('UPDATE payment_orders SET status = ? WHERE id = ?').run(nextStatus, orderId);
+      const paymentEntity = eventPayload?.payload?.payment?.entity;
+      const refundEntity = eventPayload?.payload?.refund?.entity;
+      const nowIso = new Date().toISOString();
+
+      if (paymentEntity && paymentEntity.order_id) {
+        const nextStatus =
+          eventPayload.event === 'payment.failed'
+            ? 'failed'
+            : eventPayload.event === 'payment.captured'
+              ? 'captured'
+              : 'verified';
+        const capInr = paymentEntity.amount ? Math.round(Number(paymentEntity.amount) / 100) : 0;
+        turfDb.db
+          .prepare(
+            'UPDATE payment_orders SET status = ?, payment_id = COALESCE(NULLIF(?, \'\'), payment_id), captured_amount = CASE WHEN ? > 0 THEN ? ELSE captured_amount END, updated_at = ? WHERE id = ?'
+          )
+          .run(nextStatus, paymentEntity.id || '', capInr, capInr, nowIso, paymentEntity.order_id);
+      }
+
+      if (refundEntity && (refundEntity.id || refundEntity.payment_id)) {
+        const nextRefundStatus =
+          eventPayload.event === 'refund.failed' || refundEntity.status === 'failed'
+            ? 'failed'
+            : eventPayload.event === 'refund.processed' || refundEntity.status === 'processed'
+              ? 'refunded'
+              : 'pending';
+        const refundAmtInr = refundEntity.amount ? Math.round(Number(refundEntity.amount) / 100) : 0;
+        const matchedBooking =
+          (refundEntity.id &&
+            turfDb.db.prepare('SELECT * FROM bookings WHERE refund_id = ?').get(String(refundEntity.id))) ||
+          (refundEntity.payment_id &&
+            turfDb.db
+              .prepare("SELECT * FROM bookings WHERE payment_txn_id = ? AND status = 'cancelled' ORDER BY cancelled_at DESC LIMIT 1")
+              .get(String(refundEntity.payment_id)));
+
+        if (matchedBooking) {
+          turfDb.db
+            .prepare(
+              'UPDATE bookings SET refund_id = COALESCE(NULLIF(?, \'\'), refund_id), refund_status = ?, refund_amount = CASE WHEN ? > 0 THEN ? ELSE refund_amount END, refunded_at = ? WHERE id = ?'
+            )
+            .run(
+              refundEntity.id || '',
+              nextRefundStatus,
+              refundAmtInr,
+              refundAmtInr,
+              nextRefundStatus === 'refunded' ? nowIso : matchedBooking.refunded_at || '',
+              matchedBooking.id
+            );
+          if (matchedBooking.payment_order_id) {
+            turfDb.db
+              .prepare(
+                'UPDATE payment_orders SET refund_id = COALESCE(NULLIF(?, \'\'), refund_id), refund_status = ?, refund_amount = CASE WHEN ? > 0 THEN ? ELSE refund_amount END, updated_at = ? WHERE id = ?'
+              )
+              .run(refundEntity.id || '', nextRefundStatus, refundAmtInr, refundAmtInr, nowIso, matchedBooking.payment_order_id);
+          }
+          if (matchedBooking.user_id) {
+            insertNotification(
+              matchedBooking.user_id,
+              'booking_refund',
+              nextRefundStatus === 'refunded' ? 'Refund Processed' : nextRefundStatus === 'failed' ? 'Refund Issue' : 'Refund Initiated',
+              nextRefundStatus === 'refunded'
+                ? `Refund of ${format.formatINR(refundAmtInr || matchedBooking.refund_amount)} for booking ${matchedBooking.id} has been processed.`
+                : `Refund update (${nextRefundStatus}) for booking ${matchedBooking.id}.`,
+              '#/bookings'
+            );
+            broadcastEvent('notifications:changed', {});
+          }
+          recordAuditLog(null, `webhook_refund_${nextRefundStatus}`, 'booking', matchedBooking.id, {
+            refundId: refundEntity.id || '',
+            paymentId: refundEntity.payment_id || '',
+          });
+        }
       }
       return sendJson(res, 200, { received: true });
     }
@@ -1330,8 +1436,8 @@ function createTurfServer(options) {
               hours_json, player_name, player_phone, addons_json, promo_code, vip_member, repeat_weeks,
               payment_method, payment_mode, payment_order_id, payment_txn_id, slot_subtotal, addons_total,
               discount_amount, gst_amount, grand_total, payable_now, balance_at_venue, status, checked_in,
-              checkin_pin, source, custom_tag, platform_fee, created_at, cancelled_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 0, ?, ?, '', ?, ?, NULL)
+              checkin_pin, source, custom_tag, platform_fee, captured_amount, refund_status, created_at, cancelled_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', 0, ?, ?, '', ?, ?, 'none', ?, NULL)
           `);
           const insertLock = turfDb.db.prepare(
             'INSERT INTO booking_slots (turf_id, slot_date, slot_hour, booking_id) VALUES (?, ?, ?, ?)'
@@ -1344,6 +1450,7 @@ function createTurfServer(options) {
             remGrand -= perGrand;
             remPayable -= perPayable;
             const feeInr = Math.round((perGrand * commissionPct) / 100);
+            const capturedInr = body.source === 'walk-in' ? 0 : perPayable;
 
             const bookingId = format.generateBookingId();
             const pin = format.generateCheckInPin();
@@ -1380,6 +1487,7 @@ function createTurfServer(options) {
               pin,
               body.source || 'online',
               feeInr,
+              capturedInr,
               createdAt
             );
 
@@ -1391,6 +1499,14 @@ function createTurfServer(options) {
             }
 
             createdBookings.push(mapBookingRow(turfDb.db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId)));
+          }
+
+          if (body.paymentOrderId && body.source !== 'walk-in') {
+            turfDb.db
+              .prepare(
+                'UPDATE payment_orders SET payment_id = ?, captured_amount = ?, status = ?, updated_at = ? WHERE id = ?'
+              )
+              .run(paymentTxnId, quote.payableNow, 'captured', new Date().toISOString(), paymentOrderId);
           }
 
           if (body.openMatch && createdBookings[0]) {
@@ -1540,10 +1656,63 @@ function createTurfServer(options) {
           } else if (user.role !== 'admin' && bRow.user_id !== user.id && bRow.player_phone !== user.phone) {
             throw Object.assign(new Error('Unauthorized: you can only cancel your own bookings.'), { status: 403 });
           }
-          if (bRow.status === 'cancelled') throw Object.assign(new Error('Booking is already cancelled.'), { status: 400 });
+
+          const mapped = mapBookingRow(bRow);
+          const policyRes = pricing.calculateCancellationRefund({
+            booking: mapped,
+            nowDate: opts.refDate || new Date(),
+            cancelledByRole: user.role,
+          });
+          if (!policyRes.allowed) {
+            throw Object.assign(new Error(policyRes.reason || 'Booking cannot be cancelled.'), { status: 400 });
+          }
+
+          const payOrder = bRow.payment_order_id
+            ? turfDb.db.prepare('SELECT provider FROM payment_orders WHERE id = ?').get(bRow.payment_order_id)
+            : null;
+          const isRazorpayActive = Boolean(
+            process.env.RAZORPAY_KEY_ID &&
+            process.env.RAZORPAY_KEY_SECRET &&
+            bRow.payment_txn_id &&
+            (String(bRow.payment_txn_id).startsWith('pay_') || (payOrder && payOrder.provider === 'razorpay'))
+          );
 
           const cancelledAt = new Date().toISOString();
-          turfDb.db.prepare("UPDATE bookings SET status = 'cancelled', cancelled_at = ? WHERE id = ?").run(cancelledAt, bookingId);
+          const needsGatewayRefund = isRazorpayActive && policyRes.refundAmount > 0;
+          const initialRefundStatus = policyRes.refundAmount <= 0 ? 'none' : needsGatewayRefund ? 'pending' : 'refunded';
+          const initialRefundId = policyRes.refundAmount > 0 && !needsGatewayRefund ? `ref_local_${Date.now()}` : '';
+          const initialRefundedAt = initialRefundStatus === 'refunded' ? cancelledAt : '';
+
+          turfDb.db
+            .prepare(
+              `UPDATE bookings SET
+                status = 'cancelled',
+                cancelled_at = ?,
+                captured_amount = ?,
+                refund_amount = ?,
+                refund_id = ?,
+                refund_status = ?,
+                refund_policy = ?,
+                refunded_at = ?
+              WHERE id = ?`
+            )
+            .run(
+              cancelledAt,
+              policyRes.capturedAmount,
+              policyRes.refundAmount,
+              initialRefundId,
+              initialRefundStatus,
+              policyRes.policy,
+              initialRefundedAt,
+              bookingId
+            );
+
+          if (bRow.payment_order_id && policyRes.refundAmount > 0 && !needsGatewayRefund) {
+            turfDb.db
+              .prepare('UPDATE payment_orders SET refund_id = ?, refund_status = ?, refund_amount = ?, updated_at = ? WHERE id = ?')
+              .run(initialRefundId, initialRefundStatus, policyRes.refundAmount, cancelledAt, bRow.payment_order_id);
+          }
+
           turfDb.db.prepare('DELETE FROM booking_slots WHERE booking_id = ?').run(bookingId);
           turfDb.db.prepare("UPDATE open_matches SET status = 'cancelled' WHERE booking_id = ?").run(bookingId);
 
@@ -1569,13 +1738,70 @@ function createTurfServer(options) {
 
           return {
             booking: mapBookingRow(turfDb.db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId)),
+            policyRes,
+            needsGatewayRefund,
+            paymentTxnId: bRow.payment_txn_id || '',
+            paymentOrderId: bRow.payment_order_id || '',
             notifiedUsers,
           };
         });
 
-        broadcastEvent('slots:changed', { turfId: resPayload.booking.turfId, date: resPayload.booking.date });
-        if (resPayload.notifiedUsers.length) broadcastEvent('notifications:changed', {});
-        return sendJson(res, 200, { booking: resPayload.booking, notifiedCount: resPayload.notifiedUsers.length });
+        let finalBooking = resPayload.booking;
+        if (resPayload.needsGatewayRefund) {
+          const nowIso = new Date().toISOString();
+          try {
+            const rzpRefund = await issueRazorpayRefund({
+              paymentId: resPayload.paymentTxnId,
+              amountInr: resPayload.policyRes.refundAmount,
+              bookingId,
+              policy: resPayload.policyRes.policy,
+            });
+            const nextStatus = rzpRefund ? rzpRefund.status : 'refunded';
+            const nextId = rzpRefund ? rzpRefund.id : `ref_local_${Date.now()}`;
+            turfDb.db
+              .prepare('UPDATE bookings SET refund_id = ?, refund_status = ?, refunded_at = ? WHERE id = ?')
+              .run(nextId, nextStatus, nextStatus === 'refunded' ? nowIso : '', bookingId);
+            if (resPayload.paymentOrderId) {
+              turfDb.db
+                .prepare('UPDATE payment_orders SET refund_id = ?, refund_status = ?, refund_amount = ?, updated_at = ? WHERE id = ?')
+                .run(nextId, nextStatus, resPayload.policyRes.refundAmount, nowIso, resPayload.paymentOrderId);
+            }
+          } catch (rzpErr) {
+            turfDb.db
+              .prepare('UPDATE bookings SET refund_status = ?, refund_note = ? WHERE id = ?')
+              .run('failed', String(rzpErr.message || 'Gateway refund error.').slice(0, 200), bookingId);
+          }
+          finalBooking = mapBookingRow(turfDb.db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId));
+        }
+
+        if (finalBooking.userId && finalBooking.refundAmount > 0) {
+          insertNotification(
+            finalBooking.userId,
+            'booking_refund',
+            finalBooking.refundStatus === 'failed' ? 'Refund Requires Review' : 'Booking Cancelled & Refund Recorded',
+            finalBooking.refundStatus === 'failed'
+              ? `Booking ${bookingId} was cancelled, but automatic gateway refund failed (${finalBooking.refundNote || 'support notified'}).`
+              : `Booking ${bookingId} cancelled. ${format.formatINR(finalBooking.refundAmount)} refund (${finalBooking.refundStatus}) initiated.`,
+            '#/bookings'
+          );
+        }
+
+        recordAuditLog(user, 'booking_cancelled_refund', 'booking', bookingId, {
+          refundAmount: finalBooking.refundAmount,
+          refundStatus: finalBooking.refundStatus,
+          refundPolicy: finalBooking.refundPolicy,
+          refundId: finalBooking.refundId,
+        });
+
+        broadcastEvent('slots:changed', { turfId: finalBooking.turfId, date: finalBooking.date });
+        if (resPayload.notifiedUsers.length || (finalBooking.userId && finalBooking.refundAmount > 0)) {
+          broadcastEvent('notifications:changed', {});
+        }
+        return sendJson(res, 200, {
+          booking: finalBooking,
+          refund: resPayload.policyRes,
+          notifiedCount: resPayload.notifiedUsers.length,
+        });
       } catch (err) {
         return sendJson(res, err.status || 400, { error: err.message });
       }
@@ -1787,10 +2013,24 @@ function createTurfServer(options) {
           return sendJson(res, 400, { error: 'Uploaded image must be under 2 MB.' });
         }
         const mediaId = `arena-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${ext}`;
+        try {
+          const cloudMedia = await uploadMediaObject({
+            mediaId,
+            mimeType: rawMime,
+            buffer: buf,
+            fetchFn: opts.fetchImpl,
+          });
+          if (cloudMedia) {
+            return sendJson(res, 201, { url: cloudMedia.url, storage: cloudMedia.storage });
+          }
+        } catch (upErr) {
+          return sendJson(res, 502, { error: upErr.message || 'Cloud media storage upload failed.' });
+        }
+
         turfDb.db
           .prepare('INSERT INTO uploaded_media (id, mime_type, data, created_at) VALUES (?, ?, ?, ?)')
           .run(mediaId, rawMime, buf, new Date().toISOString());
-        return sendJson(res, 201, { url: `/api/v1/media/${mediaId}` });
+        return sendJson(res, 201, { url: `/api/v1/media/${mediaId}`, storage: 'sqlite' });
       }
 
       if (pathname === '/api/v1/owner/slots/bulk-block' && method === 'POST') {
@@ -2298,6 +2538,10 @@ function createTurfServer(options) {
             netPayout: Math.max(0, o.totalRevenue - commissionAmount),
           };
         });
+        const refunds = bookingRows
+          .filter((b) => b.status === 'cancelled' && (b.refundAmount > 0 || (b.refundStatus && b.refundStatus !== 'none')))
+          .sort((a, b) => String(b.cancelledAt || b.createdAt).localeCompare(String(a.cancelledAt || a.createdAt)))
+          .slice(0, 30);
         const auditLogs = db
           .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 40')
           .all()
@@ -2345,6 +2589,7 @@ function createTurfServer(options) {
             suspendedArenasCount: rawTurfs.filter((t) => t.moderation_status === 'suspended').length,
             openTicketsCount: tickets.filter((t) => t.status !== 'resolved').length,
             platformCommissionRevenue: payouts.reduce((s, p) => s + p.platformCommission, 0),
+            totalRefunded: refunds.reduce((s, b) => s + Number(b.refundAmount || 0), 0),
           },
           settings: { commissionPct },
           dailySeries,
@@ -2354,6 +2599,7 @@ function createTurfServer(options) {
           turfs: enrichedTurfs,
           promoCodes,
           payouts,
+          refunds,
           auditLogs,
           tickets,
         });

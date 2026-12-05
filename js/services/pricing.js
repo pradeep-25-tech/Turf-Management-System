@@ -255,6 +255,57 @@
     };
   }
 
+  /**
+   * Computes deterministic cancellation eligibility and refundable INR amount.
+   */
+  function calculateCancellationRefund({ booking, nowDate, cancelledByRole } = {}) {
+    if (!booking) return { allowed: false, reason: 'Booking details required.' };
+    if (booking.status === 'cancelled') return { allowed: false, reason: 'Booking is already cancelled.' };
+    if (booking.checkedIn || booking.status === 'completed') {
+      return { allowed: false, reason: 'Cannot cancel a completed or checked-in booking.' };
+    }
+
+    const now = nowDate instanceof Date ? nowDate : new Date();
+    const hours = Array.isArray(booking.hours) && booking.hours.length ? booking.hours.map(Number) : [18];
+    const firstHour = Math.min(...hours);
+    const slotStart = format.parseIsoDateLocal(booking.date || format.getTodayIso(now));
+    slotStart.setHours(firstHour, 0, 0, 0);
+
+    const hoursUntilSlot = (slotStart.getTime() - now.getTime()) / 3600000;
+    const isStaffCancel = cancelledByRole === 'owner' || cancelledByRole === 'admin';
+    const capturedAmount =
+      booking.source === 'walk-in'
+        ? 0
+        : Math.max(0, Math.round(Number(booking.capturedAmount ?? booking.payableNow) || 0));
+
+    if (!isStaffCancel && hoursUntilSlot < 0) {
+      return { allowed: false, reason: 'Cannot cancel a booking after slot kickoff time.' };
+    }
+    if (capturedAmount <= 0) {
+      return {
+        allowed: true,
+        hoursUntilSlot,
+        capturedAmount: 0,
+        refundPct: 0,
+        refundAmount: 0,
+        policy: booking.source === 'walk-in' ? 'walkin_venue_settlement' : 'no_online_capture',
+      };
+    }
+
+    let refundPct = 100;
+    let policy = isStaffCancel ? 'venue_cancelled_full' : 'full_6h_plus';
+    if (!isStaffCancel && hoursUntilSlot < 2) {
+      refundPct = 0;
+      policy = 'late_forfeit_under_2h';
+    } else if (!isStaffCancel && hoursUntilSlot < 6) {
+      refundPct = 50;
+      policy = 'partial_2h_to_6h';
+    }
+
+    const refundAmount = Math.round((capturedAmount * refundPct) / 100);
+    return { allowed: true, hoursUntilSlot, capturedAmount, refundPct, refundAmount, policy };
+  }
+
   const exported = {
     OPERATING_HOURS,
     VIP_SLOT_DISCOUNT_RATE,
@@ -263,6 +314,7 @@
     getSlotPrice,
     buildSlotMatrix,
     calculateQuote,
+    calculateCancellationRefund,
   };
 
   root.TurfGrid = root.TurfGrid || {};

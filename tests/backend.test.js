@@ -1009,3 +1009,236 @@ test('Production seeding randomizes starter passwords without overrides & syncSt
     }
   }
 });
+
+test('Automated Razorpay refunds on cancellation, webhook updates, and Supabase Storage media upload vs SQLite fallback', async () => {
+  const nodeCrypto = require('node:crypto');
+  const prevEnv = {
+    RAZORPAY_KEY_ID: process.env.RAZORPAY_KEY_ID,
+    RAZORPAY_KEY_SECRET: process.env.RAZORPAY_KEY_SECRET,
+    RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    SUPABASE_MEDIA_BUCKET: process.env.SUPABASE_MEDIA_BUCKET,
+  };
+
+  const recordedRequests = [];
+  let refundMode = 'pending';
+  const mockFetch = async (url, init) => {
+    const u = String(url);
+    recordedRequests.push({ url: u, method: init?.method || 'GET', headers: init?.headers || {}, body: init?.body });
+
+    if (u.startsWith('https://api.razorpay.com/v1/payments/') && u.endsWith('/refund')) {
+      if (refundMode === 'error') {
+        return {
+          ok: false,
+          status: 502,
+          json: async () => ({ error: { description: 'Upstream Razorpay gateway error' } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'rfnd_test_9001', status: refundMode }),
+      };
+    }
+
+    if (u.includes('/storage/v1/bucket')) {
+      return { ok: true, status: 200, json: async () => ({ name: 'turfgrid-media' }) };
+    }
+    if (u.includes('/storage/v1/object/turfgrid-media/')) {
+      return { ok: true, status: 200, json: async () => ({ Key: 'turfgrid-media/uploaded.png' }) };
+    }
+    throw new Error(`Unexpected external fetch URL in test: ${u}`);
+  };
+
+  const refNow = new Date(2026, 10, 27, 10, 0, 0);
+  const today = format.getTodayIso(refNow);
+  const tomorrow = format.addDaysIso(today, 1);
+
+  let ctx = null;
+  try {
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_key_1';
+    process.env.RAZORPAY_KEY_SECRET = 'rzp_test_secret_1';
+    process.env.RAZORPAY_WEBHOOK_SECRET = 'rzp_wh_secret_1';
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+    const { server, turfDb } = createTurfServer({
+      dbPath: ':memory:',
+      refDate: refNow,
+      accountsConfig: TEST_ACCOUNTS,
+      fetchImpl: mockFetch,
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+    const apiFetch = async (method, p, body, token, extraHeaders) => {
+      const headers = { 'Content-Type': 'application/json', ...(extraHeaders || {}) };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`${baseUrl}${p}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      return { status: res.status, data: await res.json() };
+    };
+    ctx = { server, turfDb, baseUrl, apiFetch, close: () => new Promise((r) => server.close(() => { turfDb.db.close(); r(); })) };
+
+    const [playerLogin, ownerLogin, adminLogin] = await Promise.all([
+      apiFetch('POST', '/api/v1/auth/login', { email: 'aarav@turfgrid.in', password: 'Player@123' }),
+      apiFetch('POST', '/api/v1/auth/login', { email: 'owner@turfgrid.in', password: 'Owner@123' }),
+      apiFetch('POST', '/api/v1/auth/login', { email: 'admin@turfgrid.in', password: 'Admin@123' }),
+    ]);
+
+    // 1. Upload fallback to SQLite when SUPABASE env vars are missing
+    const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const localUp = await apiFetch(
+      'POST',
+      '/api/v1/owner/uploads',
+      { filename: 'local.png', dataUrl: `data:image/png;base64,${tinyPngB64}` },
+      ownerLogin.data.token
+    );
+    assert.equal(localUp.status, 201);
+    assert.equal(localUp.data.storage, 'sqlite');
+    assert.match(localUp.data.url, /^\/api\/v1\/media\/arena-/);
+    assert.equal(turfDb.db.prepare('SELECT COUNT(*) AS cnt FROM uploaded_media').get().cnt, 1);
+
+    // 2. Supabase Storage object upload bypasses SQLite uploaded_media BLOB table when configured
+    process.env.SUPABASE_URL = 'https://demo-proj.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'supabase-service-secret';
+    process.env.SUPABASE_MEDIA_BUCKET = 'turfgrid-media';
+
+    const cloudUp = await apiFetch(
+      'POST',
+      '/api/v1/owner/uploads',
+      { filename: 'cloud.png', dataUrl: `data:image/png;base64,${tinyPngB64}` },
+      ownerLogin.data.token
+    );
+    assert.equal(cloudUp.status, 201);
+    assert.equal(cloudUp.data.storage, 'supabase');
+    assert.match(cloudUp.data.url, /^https:\/\/demo-proj\.supabase\.co\/storage\/v1\/object\/public\/turfgrid-media\/arena-/);
+    assert.equal(turfDb.db.prepare('SELECT COUNT(*) AS cnt FROM uploaded_media').get().cnt, 1);
+
+    // 3. Create Razorpay order + verified booking, then cancel >= 6h -> triggers Razorpay refund API
+    const ordRes = await apiFetch(
+      'POST',
+      '/api/v1/payments/create-order',
+      { amountInr: 2520, turfId: 'turf-apex-football', date: tomorrow, hours: [19] },
+      playerLogin.data.token
+    );
+    assert.equal(ordRes.status, 201);
+    const payId = 'pay_rzp_live_101';
+    const sig = nodeCrypto
+      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+      .update(`${ordRes.data.orderId}|${payId}`)
+      .digest('hex');
+
+    const bookRes = await apiFetch(
+      'POST',
+      '/api/v1/bookings',
+      {
+        turfId: 'turf-apex-football',
+        date: tomorrow,
+        hours: [19],
+        playerName: playerLogin.data.user.name,
+        playerPhone: playerLogin.data.user.phone,
+        paymentOrderId: ordRes.data.orderId,
+        paymentTxnId: payId,
+        paymentSignature: sig,
+      },
+      playerLogin.data.token
+    );
+    assert.equal(bookRes.status, 201);
+    const bookingId = bookRes.data.bookings[0].id;
+    const paidAmount = bookRes.data.bookings[0].payableNow;
+    assert.equal(bookRes.data.bookings[0].capturedAmount, paidAmount);
+
+    const cancelRes = await apiFetch('POST', `/api/v1/bookings/${bookingId}/cancel`, {}, playerLogin.data.token);
+    assert.equal(cancelRes.status, 200);
+    assert.equal(cancelRes.data.booking.status, 'cancelled');
+    assert.equal(cancelRes.data.booking.refundId, 'rfnd_test_9001');
+    assert.equal(cancelRes.data.booking.refundStatus, 'pending');
+    assert.equal(cancelRes.data.booking.refundAmount, paidAmount);
+    assert.equal(cancelRes.data.booking.refundPolicy, 'full_6h_plus');
+
+    const rzpCall = recordedRequests.find((r) => r.url === `https://api.razorpay.com/v1/payments/${payId}/refund`);
+    assert.ok(rzpCall, 'Expected POST to Razorpay refunds REST API');
+    assert.match(rzpCall.headers.Authorization, /^Basic /);
+    assert.equal(JSON.parse(rzpCall.body).amount, paidAmount * 100);
+
+    // 4. Signed webhook refund.processed flips pending -> refunded
+    const whBody = JSON.stringify({
+      event: 'refund.processed',
+      payload: {
+        refund: {
+          entity: {
+            id: 'rfnd_test_9001',
+            payment_id: payId,
+            amount: paidAmount * 100,
+            status: 'processed',
+          },
+        },
+      },
+    });
+    const whSig = nodeCrypto
+      .createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET)
+      .update(whBody)
+      .digest('hex');
+
+    const whRes = await fetch(`${baseUrl}/api/v1/payments/webhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': whSig },
+      body: whBody,
+    });
+    assert.equal(whRes.status, 200);
+
+    const ovRes = await apiFetch('GET', '/api/v1/admin/overview', undefined, adminLogin.data.token);
+    assert.equal(ovRes.status, 200);
+    assert.equal(ovRes.data.kpis.totalRefunded, paidAmount);
+    const trackedRefund = ovRes.data.refunds.find((r) => r.id === bookingId);
+    assert.equal(trackedRefund.refundStatus, 'refunded');
+
+    // 5. Gateway failure marks refundStatus = 'failed' while releasing slots cleanly
+    refundMode = 'error';
+    const ord2 = await apiFetch(
+      'POST',
+      '/api/v1/payments/create-order',
+      { amountInr: 1890, turfId: 'turf-apex-football', date: today, hours: [14] }, // 4h from 10 AM -> 50%
+      playerLogin.data.token
+    );
+    const payId2 = 'pay_rzp_live_202';
+    const sig2 = nodeCrypto
+      .createHmac('sha256', process.env.RAZORPAY_KEY_SECRET)
+      .update(`${ord2.data.orderId}|${payId2}`)
+      .digest('hex');
+    const book2 = await apiFetch(
+      'POST',
+      '/api/v1/bookings',
+      {
+        turfId: 'turf-apex-football',
+        date: today,
+        hours: [14],
+        playerName: playerLogin.data.user.name,
+        playerPhone: playerLogin.data.user.phone,
+        paymentOrderId: ord2.data.orderId,
+        paymentTxnId: payId2,
+        paymentSignature: sig2,
+      },
+      playerLogin.data.token
+    );
+    assert.equal(book2.status, 201);
+    const b2Id = book2.data.bookings[0].id;
+    const cancel2 = await apiFetch('POST', `/api/v1/bookings/${b2Id}/cancel`, {}, playerLogin.data.token);
+    assert.equal(cancel2.status, 200);
+    assert.equal(cancel2.data.booking.status, 'cancelled');
+    assert.equal(cancel2.data.booking.refundPolicy, 'partial_2h_to_6h');
+    assert.equal(cancel2.data.booking.refundAmount, Math.round(book2.data.bookings[0].payableNow * 0.5));
+    assert.equal(cancel2.data.booking.refundStatus, 'failed');
+  } finally {
+    if (ctx) await ctx.close();
+    for (const key of Object.keys(prevEnv)) {
+      if (prevEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = prevEnv[key];
+    }
+  }
+});

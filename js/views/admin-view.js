@@ -175,6 +175,7 @@
       const { kpis, dailySeries, sportMixSeries, owners, users, turfs } = data;
       const promoCodes = data.promoCodes || {};
       const payouts = data.payouts || [];
+      const refunds = data.refunds || [];
       const auditLogs = data.auditLogs || [];
       const tickets = data.tickets || [];
       const settings = data.settings || { commissionPct: 10 };
@@ -216,7 +217,7 @@
               <div class="kpi-value">${format.formatINR(kpis.platformGmv)}</div>
               <div class="admin-kpi-split">
                 <span>Today: <strong class="mono">${format.formatINR(kpis.todayGmv)}</strong></span>
-                <span class="badge badge-emerald">All 7 Sports</span>
+                <span>Refunded: <strong class="mono">${format.formatINR(kpis.totalRefunded || 0)}</strong></span>
               </div>
             </article>
 
@@ -379,6 +380,48 @@
               </table>
             </div>
           </section>
+
+          <section class="surface-card admin-panel" style="margin-top:1.15rem;">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Automated Refunds &amp; Cancellations (${refunds.length})</h2>
+                <p style="font-size:0.8rem; color:var(--text-secondary);">Tracked cancellation refunds across Razorpay gateway and local ledger.</p>
+              </div>
+              <span class="badge badge-neutral mono">Total Refunded: ${format.formatINR(kpis.totalRefunded || 0)}</span>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="admin-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Booking &amp; Arena</th>
+                    <th>Captured</th>
+                    <th>Refund Amount</th>
+                    <th>Policy</th>
+                    <th>Status &amp; Ref ID</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${refunds.length ? refunds.map((r) => `
+                    <tr>
+                      <td>
+                        <strong class="mono">${dom.escapeHtml(r.id)}</strong>
+                        <div style="font-size:0.75rem; color:var(--text-secondary);">${dom.escapeHtml(r.turfName)} · ${dom.escapeHtml(r.playerName)}</div>
+                      </td>
+                      <td class="mono">${format.formatINR(r.capturedAmount || r.payableNow)}</td>
+                      <td class="mono" style="font-weight:700;">${format.formatINR(r.refundAmount)}</td>
+                      <td class="mono" style="font-size:0.75rem;">${dom.escapeHtml(r.refundPolicy || '—')}</td>
+                      <td>
+                        <span class="badge ${r.refundStatus === 'refunded' ? 'badge-emerald' : r.refundStatus === 'pending' ? 'badge-amber' : 'badge-danger'}">
+                          ${dom.escapeHtml(r.refundStatus || 'none')}
+                        </span>
+                        ${r.refundId ? `<div class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:0.2rem;">${dom.escapeHtml(r.refundId)}</div>` : ''}
+                      </td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No booking refunds recorded yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </section>
         `;
       };
 
@@ -477,6 +520,48 @@
               </table>
             </div>
           </section>
+
+          <section class="surface-card admin-panel" style="margin-top:1.15rem;">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Automated Refunds &amp; Cancellations (${refunds.length})</h2>
+                <p style="font-size:0.8rem; color:var(--text-secondary);">Tracked cancellation refunds across Razorpay gateway and local ledger.</p>
+              </div>
+              <span class="badge badge-neutral mono">Total Refunded: ${format.formatINR(kpis.totalRefunded || 0)}</span>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="admin-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Booking &amp; Arena</th>
+                    <th>Captured</th>
+                    <th>Refund Amount</th>
+                    <th>Policy</th>
+                    <th>Status &amp; Ref ID</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${refunds.length ? refunds.map((r) => `
+                    <tr>
+                      <td>
+                        <strong class="mono">${dom.escapeHtml(r.id)}</strong>
+                        <div style="font-size:0.75rem; color:var(--text-secondary);">${dom.escapeHtml(r.turfName)} · ${dom.escapeHtml(r.playerName)}</div>
+                      </td>
+                      <td class="mono">${format.formatINR(r.capturedAmount || r.payableNow)}</td>
+                      <td class="mono" style="font-weight:700;">${format.formatINR(r.refundAmount)}</td>
+                      <td class="mono" style="font-size:0.75rem;">${dom.escapeHtml(r.refundPolicy || '—')}</td>
+                      <td>
+                        <span class="badge ${r.refundStatus === 'refunded' ? 'badge-emerald' : r.refundStatus === 'pending' ? 'badge-amber' : 'badge-danger'}">
+                          ${dom.escapeHtml(r.refundStatus || 'none')}
+                        </span>
+                        ${r.refundId ? `<div class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:0.2rem;">${dom.escapeHtml(r.refundId)}</div>` : ''}
+                      </td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No booking refunds recorded yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </section>
         `;
       };
 
@@ -560,6 +645,48 @@
                       </tr>
                     `;
                   }).join('') : '<tr><td colspan="7" style="color:var(--text-secondary); text-align:center; padding:1.5rem;">No arenas match the selected filters.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="surface-card admin-panel" style="margin-top:1.15rem;">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Automated Refunds &amp; Cancellations (${refunds.length})</h2>
+                <p style="font-size:0.8rem; color:var(--text-secondary);">Tracked cancellation refunds across Razorpay gateway and local ledger.</p>
+              </div>
+              <span class="badge badge-neutral mono">Total Refunded: ${format.formatINR(kpis.totalRefunded || 0)}</span>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="admin-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Booking &amp; Arena</th>
+                    <th>Captured</th>
+                    <th>Refund Amount</th>
+                    <th>Policy</th>
+                    <th>Status &amp; Ref ID</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${refunds.length ? refunds.map((r) => `
+                    <tr>
+                      <td>
+                        <strong class="mono">${dom.escapeHtml(r.id)}</strong>
+                        <div style="font-size:0.75rem; color:var(--text-secondary);">${dom.escapeHtml(r.turfName)} · ${dom.escapeHtml(r.playerName)}</div>
+                      </td>
+                      <td class="mono">${format.formatINR(r.capturedAmount || r.payableNow)}</td>
+                      <td class="mono" style="font-weight:700;">${format.formatINR(r.refundAmount)}</td>
+                      <td class="mono" style="font-size:0.75rem;">${dom.escapeHtml(r.refundPolicy || '—')}</td>
+                      <td>
+                        <span class="badge ${r.refundStatus === 'refunded' ? 'badge-emerald' : r.refundStatus === 'pending' ? 'badge-amber' : 'badge-danger'}">
+                          ${dom.escapeHtml(r.refundStatus || 'none')}
+                        </span>
+                        ${r.refundId ? `<div class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:0.2rem;">${dom.escapeHtml(r.refundId)}</div>` : ''}
+                      </td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No booking refunds recorded yet.</td></tr>'}
                 </tbody>
               </table>
             </div>
@@ -675,6 +802,48 @@
                       <td class="mono" style="color:var(--accent-primary); font-weight:700;">${format.formatINR(row.netPayout)}</td>
                     </tr>
                   `).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No payout activity recorded yet.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="surface-card admin-panel" style="margin-top:1.15rem;">
+            <div class="admin-panel-head">
+              <div>
+                <h2>Automated Refunds &amp; Cancellations (${refunds.length})</h2>
+                <p style="font-size:0.8rem; color:var(--text-secondary);">Tracked cancellation refunds across Razorpay gateway and local ledger.</p>
+              </div>
+              <span class="badge badge-neutral mono">Total Refunded: ${format.formatINR(kpis.totalRefunded || 0)}</span>
+            </div>
+            <div style="overflow-x:auto;">
+              <table class="admin-ledger-table">
+                <thead>
+                  <tr>
+                    <th>Booking &amp; Arena</th>
+                    <th>Captured</th>
+                    <th>Refund Amount</th>
+                    <th>Policy</th>
+                    <th>Status &amp; Ref ID</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${refunds.length ? refunds.map((r) => `
+                    <tr>
+                      <td>
+                        <strong class="mono">${dom.escapeHtml(r.id)}</strong>
+                        <div style="font-size:0.75rem; color:var(--text-secondary);">${dom.escapeHtml(r.turfName)} · ${dom.escapeHtml(r.playerName)}</div>
+                      </td>
+                      <td class="mono">${format.formatINR(r.capturedAmount || r.payableNow)}</td>
+                      <td class="mono" style="font-weight:700;">${format.formatINR(r.refundAmount)}</td>
+                      <td class="mono" style="font-size:0.75rem;">${dom.escapeHtml(r.refundPolicy || '—')}</td>
+                      <td>
+                        <span class="badge ${r.refundStatus === 'refunded' ? 'badge-emerald' : r.refundStatus === 'pending' ? 'badge-amber' : 'badge-danger'}">
+                          ${dom.escapeHtml(r.refundStatus || 'none')}
+                        </span>
+                        ${r.refundId ? `<div class="mono" style="font-size:0.72rem; color:var(--text-muted); margin-top:0.2rem;">${dom.escapeHtml(r.refundId)}</div>` : ''}
+                      </td>
+                    </tr>
+                  `).join('') : '<tr><td colspan="5" style="text-align:center; color:var(--text-secondary);">No booking refunds recorded yet.</td></tr>'}
                 </tbody>
               </table>
             </div>

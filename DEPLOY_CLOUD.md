@@ -30,7 +30,7 @@ Render's Free Web Service wipes its local container disk when the app sleeps or 
    - **Project URL** → this is your `SUPABASE_URL` (e.g., `https://abcdefgh.supabase.co`)
    - **`service_role` secret key** → this is your `SUPABASE_SERVICE_ROLE_KEY`
 
-> Note: You do **not** need to manually create any Storage bucket — TurfGrid automatically creates the private `turfgrid-db` bucket on first write and restores `turfgrid.db` on container startup.
+> Note: You do **not** need to manually create any Storage buckets — TurfGrid automatically creates the private `turfgrid-db` SQLite backup bucket and public `turfgrid-media` arena photo bucket on first write, and restores `turfgrid.db` on container startup.
 
 *(Skip Step 2 only if temporary container-local SQLite resets on sleep are acceptable.)*
 

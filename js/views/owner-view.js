@@ -1212,6 +1212,11 @@
                         <span class="badge ${b.status === 'confirmed' ? 'badge-emerald' : b.status === 'completed' ? 'badge-neutral' : 'badge-danger'}">
                           ${dom.escapeHtml(b.status)}
                         </span>
+                        ${
+                          b.status === 'cancelled' && b.refundStatus && b.refundStatus !== 'none'
+                            ? `<span class="badge ${b.refundStatus === 'refunded' ? 'badge-emerald' : b.refundStatus === 'pending' ? 'badge-amber' : 'badge-danger'}">${dom.escapeHtml(b.refundStatus)}: ${format.formatINR(b.refundAmount)}</span>`
+                            : ''
+                        }
                         ${b.status === 'confirmed' ? `
                           <button type="button" class="btn btn-primary btn-xs" data-checkin-id="${dom.escapeHtml(b.id)}">Check-In</button>
                           <button type="button" class="btn btn-danger btn-xs" data-admin-cancel="${dom.escapeHtml(b.id)}">Cancel</button>

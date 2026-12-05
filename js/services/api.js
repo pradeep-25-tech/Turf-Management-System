@@ -419,7 +419,7 @@
         return booking;
       },
 
-      async cancelBooking(bookingId, currentUser) {
+      async cancelBooking(bookingId, currentUser, nowDate) {
         const db = await adapter.fetchSnapshot();
         const booking = db.bookings.find((b) => b.id === bookingId);
         if (!booking) throw new Error('Booking not found.');
@@ -440,8 +440,24 @@
           throw new Error('Booking is already cancelled.');
         }
 
+        const policyRes = pricing.calculateCancellationRefund({
+          booking,
+          nowDate: nowDate instanceof Date ? nowDate : new Date(),
+          cancelledByRole: currentUser ? currentUser.role : 'customer',
+        });
+        if (!policyRes.allowed) {
+          throw new Error(policyRes.reason || 'Booking cannot be cancelled.');
+        }
+
+        const cancelledAt = new Date().toISOString();
         booking.status = 'cancelled';
-        booking.cancelledAt = new Date().toISOString();
+        booking.cancelledAt = cancelledAt;
+        booking.capturedAmount = policyRes.capturedAmount;
+        booking.refundAmount = policyRes.refundAmount;
+        booking.refundPolicy = policyRes.policy;
+        booking.refundStatus = policyRes.refundAmount > 0 ? 'refunded' : 'none';
+        booking.refundId = policyRes.refundAmount > 0 ? `ref_local_${Date.now()}` : '';
+        booking.refundedAt = policyRes.refundAmount > 0 ? cancelledAt : '';
         await adapter.saveSnapshot(db);
         return booking;
       },
@@ -1599,12 +1615,12 @@
         return origBooking.rescheduleBooking(bookingId, newDate, newHours, nowDate, currentUser);
       },
 
-      async cancelBooking(bookingId, currentUser) {
+      async cancelBooking(bookingId, currentUser, nowDate) {
         if (isRemoteApiMode()) {
           const res = await cloudRequest('POST', `/api/v1/bookings/${encodeURIComponent(bookingId)}/cancel`, {});
           return res.booking;
         }
-        const cancelled = await origBooking.cancelBooking(bookingId, currentUser);
+        const cancelled = await origBooking.cancelBooking(bookingId, currentUser, nowDate);
         const db = await adapter.fetchSnapshot();
         ensureTrack2Collections(db);
         db.openMatches.forEach((m) => {
@@ -1840,6 +1856,7 @@
             suspendedArenasCount: turfs.filter((t) => t.moderationStatus === 'suspended').length,
             openTicketsCount: tickets.filter((t) => t.status !== 'resolved').length,
             platformCommissionRevenue: payouts.reduce((s, p) => s + p.platformCommission, 0),
+            totalRefunded: bookings.reduce((s, b) => s + Number(b.refundAmount || 0), 0),
           },
           settings: { commissionPct },
           dailySeries,
@@ -1849,6 +1866,9 @@
           turfs: enrichedTurfs,
           promoCodes,
           payouts,
+          refunds: bookings
+            .filter((b) => b.status === 'cancelled' && (Number(b.refundAmount || 0) > 0 || (b.refundStatus && b.refundStatus !== 'none')))
+            .slice(0, 30),
           auditLogs,
           tickets,
         };

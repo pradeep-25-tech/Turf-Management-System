@@ -289,7 +289,7 @@ test('BookingService creates booking, rejects double-booking, reschedules atomic
   assert.equal(matrixAfterMove.find((s) => s.hour === 16).status, 'available');
   assert.equal(matrixAfterMove.find((s) => s.hour === 18).status, 'booked');
 
-  await services.BookingService.cancelBooking(booking.id);
+  await services.BookingService.cancelBooking(booking.id, undefined, refNow);
   const matrixAfterCancel = await services.BookingService.getDayMatrix('turf-grandslam-tennis', tomorrow, null, refNow);
   assert.equal(matrixAfterCancel.find((s) => s.hour === 17).status, 'available');
   assert.equal(matrixAfterCancel.find((s) => s.hour === 18).status, 'available');
@@ -786,7 +786,7 @@ test('Offline engine supports HoldService, Waitlist triggers, NotificationServic
   assert.ok(captainNotifs.some((n) => n.kind === 'match_join'));
 
   await WaitlistService.joinWaitlist({ turfId: 'turf-apex-football', date: tomorrow, hour: 19 }, meera);
-  await BookingService.cancelBooking(booking.id, aarav);
+  await BookingService.cancelBooking(booking.id, aarav, refNow);
 
   const waiterNotifs = await NotificationService.listNotifications(meera);
   assert.ok(waiterNotifs.some((n) => n.kind === 'waitlist_open'));
@@ -1021,4 +1021,76 @@ test('Local BookingService.rescheduleBooking respects live DB priceOverrides, dy
   assert.equal(updated.discountAmount, 800);
   assert.equal(updated.grandTotal, 3360);
   assert.equal(updated.platformFee, 336);
+});
+
+test('pricing.calculateCancellationRefund computes policy tiers cleanly and local cancelBooking stores wallet refund', async () => {
+  const refNow = new Date(2026, 10, 27, 10, 0, 0); // 10:00 AM
+  const today = format.getTodayIso(refNow);
+  const tomorrow = format.addDaysIso(today, 1);
+
+  const fullWindow = pricing.calculateCancellationRefund({
+    booking: { date: tomorrow, hours: [18], payableNow: 2000, status: 'confirmed', source: 'online' },
+    nowDate: refNow,
+    cancelledByRole: 'customer',
+  });
+  assert.equal(fullWindow.allowed, true);
+  assert.equal(fullWindow.refundPct, 100);
+  assert.equal(fullWindow.refundAmount, 2000);
+  assert.equal(fullWindow.policy, 'full_6h_plus');
+
+  const partialWindow = pricing.calculateCancellationRefund({
+    booking: { date: today, hours: [14], payableNow: 2000, status: 'confirmed', source: 'online' }, // 4h before kickoff
+    nowDate: refNow,
+    cancelledByRole: 'customer',
+  });
+  assert.equal(partialWindow.allowed, true);
+  assert.equal(partialWindow.refundPct, 50);
+  assert.equal(partialWindow.refundAmount, 1000);
+  assert.equal(partialWindow.policy, 'partial_2h_to_6h');
+
+  const forfeitWindow = pricing.calculateCancellationRefund({
+    booking: { date: today, hours: [11], payableNow: 2000, status: 'confirmed', source: 'online' }, // 1h before kickoff
+    nowDate: refNow,
+    cancelledByRole: 'customer',
+  });
+  assert.equal(forfeitWindow.allowed, true);
+  assert.equal(forfeitWindow.refundPct, 0);
+  assert.equal(forfeitWindow.refundAmount, 0);
+  assert.equal(forfeitWindow.policy, 'late_forfeit_under_2h');
+
+  const elapsed = pricing.calculateCancellationRefund({
+    booking: { date: today, hours: [9], payableNow: 2000, status: 'confirmed', source: 'online' }, // already past
+    nowDate: refNow,
+    cancelledByRole: 'customer',
+  });
+  assert.equal(elapsed.allowed, false);
+
+  const ownerOverride = pricing.calculateCancellationRefund({
+    booking: { date: today, hours: [11], payableNow: 2000, status: 'confirmed', source: 'online' },
+    nowDate: refNow,
+    cancelledByRole: 'owner',
+  });
+  assert.equal(ownerOverride.allowed, true);
+  assert.equal(ownerOverride.refundPct, 100);
+  assert.equal(ownerOverride.refundAmount, 2000);
+
+  const walkIn = pricing.calculateCancellationRefund({
+    booking: { date: tomorrow, hours: [18], payableNow: 2000, status: 'confirmed', source: 'walk-in' },
+    nowDate: refNow,
+    cancelledByRole: 'owner',
+  });
+  assert.equal(walkIn.refundAmount, 0);
+
+  const { authService, BookingService } = buildTestHarness(refNow);
+  const aarav = await authService.signIn({ email: 'aarav@turfgrid.in', password: 'Player@123' });
+  const created = await BookingService.createBooking(
+    { turfId: 'turf-apex-football', date: tomorrow, hours: [19], playerName: aarav.name, playerPhone: aarav.phone },
+    refNow,
+    aarav
+  );
+  const cancelled = await BookingService.cancelBooking(created.booking.id, aarav, refNow);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(cancelled.refundStatus, 'refunded');
+  assert.ok(cancelled.refundAmount > 0);
+  assert.match(cancelled.refundId, /^ref_local_/);
 });

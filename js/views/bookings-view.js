@@ -200,7 +200,19 @@
                     ${
                       isCancelled
                         ? `
-                      <div class="booking-pass-cancelled-note">
+                      <div class="booking-pass-cancelled-note" style="display:flex; flex-direction:column; gap:0.35rem;">
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.45rem;">
+                          ${
+                            b.refundStatus === 'refunded'
+                              ? `<span class="badge badge-emerald">Refunded ${format.formatINR(b.refundAmount)}</span>`
+                              : b.refundStatus === 'pending'
+                                ? `<span class="badge badge-amber">Refund Pending · ${format.formatINR(b.refundAmount)}</span>`
+                                : b.refundStatus === 'failed'
+                                  ? `<span class="badge badge-danger">Refund Failed · Support Notified</span>`
+                                  : `<span class="badge badge-neutral">No Online Refund</span>`
+                          }
+                          ${b.refundId ? `<span class="mono" style="font-size:0.74rem; color:var(--text-muted);">${dom.escapeHtml(b.refundId)}</span>` : ''}
+                        </div>
                         <span>Reservation cancelled · Slots released back to live schedule.</span>
                       </div>
                       <div class="booking-pass-actions">
@@ -246,6 +258,9 @@
                           </button>
                           <button type="button" class="btn btn-secondary btn-sm" data-action="reschedule" data-booking-id="${dom.escapeHtml(b.id)}">
                             ${icons.ui('clock', 14)} Reschedule
+                          </button>
+                          <button type="button" class="btn btn-danger btn-sm" data-action="cancel-booking" data-booking-id="${dom.escapeHtml(b.id)}">
+                            Cancel
                           </button>
                         `
                             : ''
@@ -316,6 +331,78 @@
             const t = turfs.find((x) => x.id === b.turfId);
             if (b) openSupportTicketModal(b, t);
           });
+        });
+
+        listContainer.querySelectorAll('[data-action="cancel-booking"]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const b = bookings.find((x) => x.id === btn.getAttribute('data-booking-id'));
+            if (b) openCancelConfirmModal(b);
+          });
+        });
+      };
+
+      const openCancelConfirmModal = (booking) => {
+        const preview = root.TurfGrid.pricing.calculateCancellationRefund({
+          booking,
+          nowDate: new Date(),
+          cancelledByRole: store.getState().currentUser ? store.getState().currentUser.role : 'customer',
+        });
+        if (!preview.allowed) {
+          dom.showToast(preview.reason || 'This booking cannot be cancelled.', 'error');
+          return;
+        }
+        dom.openModal({
+          title: `Cancel Booking · ${booking.id}`,
+          subtitle: `${booking.turfName} · ${format.formatDateHuman(booking.date)}`,
+          compact: true,
+          contentHtml: `
+            <div style="display:flex; flex-direction:column; gap:0.9rem;">
+              <div class="surface-elevated" style="padding:0.9rem; font-size:0.86rem; display:flex; flex-direction:column; gap:0.45rem;">
+                <div style="display:flex; justify-content:space-between;">
+                  <span>Online Amount Paid</span>
+                  <strong class="mono">${format.formatINR(preview.capturedAmount)}</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between;">
+                  <span>Policy Eligibility</span>
+                  <strong>${preview.refundPct}% Refundable</strong>
+                </div>
+                <div style="display:flex; justify-content:space-between; color:var(--accent-primary); font-size:0.95rem;">
+                  <strong>Estimated Refund</strong>
+                  <strong class="mono">${format.formatINR(preview.refundAmount)}</strong>
+                </div>
+                <p style="font-size:0.76rem; color:var(--text-secondary); margin-top:0.2rem;">
+                  Slots will immediately reopen for other players. Gateway refunds settle via Razorpay back to your source payment method.
+                </p>
+              </div>
+              <div style="display:flex; justify-content:flex-end; gap:0.55rem;">
+                <button type="button" class="btn btn-ghost btn-sm" id="cancel-abort-btn">Keep Booking</button>
+                <button type="button" class="btn btn-danger btn-sm" id="cancel-confirm-btn">Confirm Cancellation</button>
+              </div>
+            </div>
+          `,
+          onMount: (dialog) => {
+            dialog.querySelector('#cancel-abort-btn').addEventListener('click', dom.closeModal);
+            dialog.querySelector('#cancel-confirm-btn').addEventListener('click', async () => {
+              const confirmBtn = dialog.querySelector('#cancel-confirm-btn');
+              confirmBtn.disabled = true;
+              confirmBtn.textContent = 'Processing...';
+              try {
+                const cancelled = await api.BookingService.cancelBooking(booking.id, store.getState().currentUser);
+                dom.closeModal();
+                store.bumpRevision();
+                const msg =
+                  cancelled.refundAmount > 0
+                    ? `Cancelled. ${format.formatINR(cancelled.refundAmount)} refund (${cancelled.refundStatus || 'refunded'}) recorded.`
+                    : `Booking ${booking.id} cancelled and slots released.`;
+                dom.showToast(msg, 'info');
+                renderPage();
+              } catch (err) {
+                dom.showToast(err.message || 'Unable to cancel booking.', 'error');
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = 'Confirm Cancellation';
+              }
+            });
+          },
         });
       };
 
